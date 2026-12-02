@@ -489,8 +489,6 @@ pub struct AudioRecordingManager {
     /// VAD-passed frames for live streaming, via a shared `StreamRouter`
     /// (captured directly, not via Tauri state — see its docs).
     on_audio: AudioFrameCallback,
-    #[cfg(target_os = "windows")]
-    stream_router: Arc<StreamRouter>,
     is_open: Arc<Mutex<bool>>,
     is_recording: Arc<Mutex<bool>>,
     mute_state: Arc<Mutex<MuteState>>,
@@ -535,8 +533,7 @@ impl AudioRecordingManager {
             let app_handle = app.clone();
             Arc::new(move |levels| utils::emit_levels(&app_handle, &levels))
         };
-        let frame_router = Arc::clone(&stream_router);
-        let on_audio: AudioFrameCallback = Arc::new(move |frame| frame_router.feed(frame));
+        let on_audio: AudioFrameCallback = Arc::new(move |frame| stream_router.feed(frame));
 
         let manager = Self {
             state: Arc::new(Mutex::new(RecordingState::Idle)),
@@ -549,8 +546,6 @@ impl AudioRecordingManager {
             airpods_mode: Arc::new(AtomicBool::new(settings.airpods_mode)),
             on_levels,
             on_audio,
-            #[cfg(target_os = "windows")]
-            stream_router,
             is_open: Arc::new(Mutex::new(false)),
             is_recording: Arc::new(Mutex::new(false)),
             mute_state: Arc::new(Mutex::new(MuteState::default())),

@@ -5,7 +5,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use transcribe_cpp::{TimestampKind, Transcript};
+mod stability;
 mod words;
+use stability::{compare, confirmed_range, tail_is_worth_decoding, Candidate};
 use words::timed_words;
 
 use super::{
@@ -17,13 +19,6 @@ use crate::settings::{PreviewFinalization, PreviewProfile, PreviewSettings, Prev
 
 const SAMPLES_PER_MS: usize = 16;
 const TIMESTAMP_TOLERANCE: usize = 100 * SAMPLES_PER_MS;
-
-struct Candidate {
-    start: usize,
-    end: usize,
-    text: String,
-    agreement: u32,
-}
 
 pub(super) struct Preview<'a> {
     tm: &'a TranscriptionManager,
@@ -43,7 +38,8 @@ pub(super) struct Preview<'a> {
     anchor: usize,
     committed: String,
     previous: Vec<Candidate>,
-    gap: bool,
+    has_hole: bool,
+    boundary_verified: bool,
     next: Instant,
     window_ms: u32,
     interval_ms: u32,
@@ -95,7 +91,8 @@ impl<'a> Preview<'a> {
             anchor: 0,
             committed: String::new(),
             previous: Vec::new(),
-            gap: false,
+            has_hole: false,
+            boundary_verified: false,
             next: Instant::now(),
             window_ms: tuning.window_ms,
             interval_ms: tuning.interval_ms,
@@ -176,7 +173,7 @@ impl<'a> Preview<'a> {
                 ((elapsed.as_millis() * 2) as u32).clamp(self.tuning.interval_ms, 2500);
             if elapsed.as_millis() * 2 > self.tuning.interval_ms as u128 {
                 self.window_ms = self.window_ms.saturating_sub(500).max(3000);
-            } else if self.gap {
+            } else if !self.boundary_verified {
                 self.window_ms = (self.window_ms + 500).min(self.tuning.max_window_ms);
             }
         }
@@ -217,8 +214,14 @@ impl<'a> Preview<'a> {
         if origin == 0 {
             return fallback("overlap_covers_prefix");
         }
-        if self.finalization == PreviewFinalization::Adaptive && origin < audio.len() / 2 {
-            return fallback("insufficient_coverage_for_adaptive");
+        if !tail_is_worth_decoding(audio.len(), origin, self.has_hole, self.boundary_verified) {
+            return fallback(if self.has_hole {
+                "unrepaired_preview_gap"
+            } else if !self.boundary_verified {
+                "recent_boundary_unverified"
+            } else {
+                "tail_would_decode_most_of_recording"
+            });
         }
         // Auto can reuse the prefix if batch setup would send the same inputs
         // to the model. Use its language decision for the final text metadata.
@@ -281,27 +284,24 @@ impl<'a> Preview<'a> {
     }
 
     fn accept(&mut self, origin: usize, mut result: Transcript) {
-        self.gap = origin > self.anchor;
+        let old_anchor = self.anchor;
         let safe_end = self
             .received
             .saturating_sub(self.tuning.unstable_edge_ms as usize * SAMPLES_PER_MS);
         let timed = timed_words(&mut result);
         let continuation = if self.anchor == 0 && origin == 0 {
             Some(0)
-        } else if let Some(last) = self
-            .committed
-            .split_whitespace()
-            .last()
-            .filter(|_| !self.gap)
-        {
-            tail_boundary(&timed, last, self.anchor - origin, self.received - origin)
-                .map(|index| index + 1)
+        } else if origin <= self.anchor {
+            self.committed.split_whitespace().last().and_then(|last| {
+                tail_boundary(&timed, last, self.anchor - origin, self.received - origin)
+                    .map(|index| index + 1)
+            })
         } else {
             None
         };
         let mut words = Vec::new();
         let mut previous_end = origin;
-        for (index, word) in timed.into_iter().enumerate() {
+        for word in timed {
             let (Ok(lo), Ok(hi)) = (usize::try_from(word.t0_ms), usize::try_from(word.t1_ms))
             else {
                 words.clear();
@@ -314,62 +314,57 @@ impl<'a> Preview<'a> {
                 break;
             }
             previous_end = hi;
-            if continuation.map_or_else(|| lo + (hi - lo) / 2 > self.anchor, |start| index >= start)
-            {
-                words.push(Candidate {
-                    start: lo,
-                    end: hi,
-                    text: word.text,
-                    agreement: 1,
-                });
-            }
+            words.push(Candidate::new(lo, hi, word.text));
         }
-        let mut confirmed = 0;
-        if continuation.is_some() {
-            for (index, word) in words.iter_mut().enumerate() {
-                if let Some(previous) = self.previous.get(index) {
-                    if word.text.to_lowercase() == previous.text.to_lowercase()
-                        && word.start.abs_diff(previous.start) <= TIMESTAMP_TOLERANCE
-                        && word.end.abs_diff(previous.end) <= TIMESTAMP_TOLERANCE
-                    {
-                        word.agreement += previous.agreement;
-                    }
+        let continuation = continuation.filter(|&index| !words.is_empty() && index <= words.len());
+        self.boundary_verified = continuation.is_some();
+        compare(&mut words, &self.previous);
+        let selection = confirmed_range(
+            &words,
+            continuation,
+            self.anchor,
+            safe_end,
+            self.tuning.agreement,
+        );
+        let mut recovered = false;
+        if let Some(run) = &selection {
+            if continuation.is_none() {
+                recovered = true;
+                self.has_hole = true;
+                if !self.committed.is_empty() {
+                    self.committed.push(' ');
                 }
-                if confirmed == index
-                    && word.end > self.anchor
-                    && word.end <= safe_end
-                    && word.agreement >= self.tuning.agreement
-                {
-                    confirmed += 1;
+                self.committed.push('…');
+                log::debug!(
+                    "Preview resynchronized: unverified_range_ms={}..{}",
+                    old_anchor / SAMPLES_PER_MS,
+                    words[run.start].start / SAMPLES_PER_MS
+                );
+            }
+            for word in &words[run.clone()] {
+                self.anchor = word.end;
+                if !self.committed.is_empty() {
+                    self.committed.push(' ');
                 }
+                self.committed.push_str(word.text.trim());
             }
         }
-        // The next pass filters out words whose midpoint is before the
-        // anchor. Keep an overlapping group tentative until all of it agrees.
-        while confirmed > 0
-            && words.get(confirmed).is_some_and(|next| {
-                next.start + (next.end - next.start) / 2 <= words[confirmed - 1].end
-            })
-        {
-            confirmed -= 1;
-        }
-        for word in &words[..confirmed] {
-            self.anchor = word.end;
-            if !self.committed.is_empty() {
-                self.committed.push(' ');
-            }
-            self.committed.push_str(word.text.trim());
-        }
-        self.previous = words.into_iter().skip(confirmed).collect();
-        let tentative = if self.previous.is_empty() && confirmed == 0 {
+        let confirmed = selection.as_ref().map_or(0, |run| run.len());
+        let tentative_start = selection
+            .as_ref()
+            .map(|run| run.end)
+            .or(continuation)
+            .unwrap_or_else(|| words.partition_point(|word| word.end <= self.anchor));
+        let tentative = if words.is_empty() {
             result.text
         } else {
-            self.previous
+            words[tentative_start..]
                 .iter()
                 .map(|word| word.text.trim())
                 .collect::<Vec<_>>()
                 .join(" ")
         };
+        self.previous = words;
         if self.visible && !self.stopped.load(Ordering::Acquire) {
             if !self.emitted && (!self.committed.is_empty() || !tentative.trim().is_empty()) {
                 self.emitted = true;
@@ -379,7 +374,7 @@ impl<'a> Preview<'a> {
                 );
             }
             let (committed, tentative) = self.script.convert(&self.committed, &tentative);
-            let tentative = if self.gap {
+            let tentative = if !self.boundary_verified && !recovered && !tentative.is_empty() {
                 format!("… {tentative}")
             } else {
                 tentative
@@ -394,10 +389,10 @@ impl<'a> Preview<'a> {
         log::debug!(
             "Preview text: confirmed_words={} tentative_words={} confirmed_ms={} uncovered_ms={} accepted={confirmed} boundary_verified={}",
             self.committed.split_whitespace().count(),
-            self.previous.len(),
+            self.previous.len().saturating_sub(tentative_start),
             self.anchor / SAMPLES_PER_MS,
-            origin.saturating_sub(self.anchor) / SAMPLES_PER_MS,
-            continuation.is_some()
+            origin.saturating_sub(old_anchor) / SAMPLES_PER_MS,
+            self.boundary_verified
         );
     }
 }
