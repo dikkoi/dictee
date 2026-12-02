@@ -49,12 +49,17 @@ pub(super) struct ChunkedDecode<'a> {
     mark: CancelMark,
     setup: ChunkSetup,
     model_id: String,
-    chunker: Chunker,
+    input: ChunkInput,
     transcripts: Vec<Transcript>,
     /// The first run that failed or was cancelled; nothing more is decoded
     /// after it.
     failure: Option<EngineError>,
     work: DecodeWork,
+}
+
+enum ChunkInput {
+    LongForm(Chunker),
+    Pauses { pending: Vec<f32>, samples: usize },
 }
 
 impl<'a> ChunkedDecode<'a> {
@@ -63,16 +68,27 @@ impl<'a> ChunkedDecode<'a> {
         mark: CancelMark,
         setup: ChunkSetup,
         model_id: &str,
-        backend: VadBackend,
+        long_form_backend: Option<VadBackend>,
     ) -> Self {
         // The VAD is only loaded if the audio turns out long enough to cut.
-        let app_handle = tm.app_handle.clone();
+        let input = match long_form_backend {
+            Some(backend) => {
+                let app_handle = tm.app_handle.clone();
+                ChunkInput::LongForm(Chunker::new(Box::new(move || {
+                    create_detector(backend, &app_handle)
+                })))
+            }
+            None => ChunkInput::Pauses {
+                pending: Vec::new(),
+                samples: 0,
+            },
+        };
         Self {
             tm,
             mark,
             setup,
             model_id: model_id.to_string(),
-            chunker: Chunker::new(Box::new(move || create_detector(backend, &app_handle))),
+            input,
             transcripts: Vec::new(),
             failure: None,
             work: DecodeWork::default(),
@@ -89,7 +105,7 @@ impl<'a> ChunkedDecode<'a> {
         backend: VadBackend,
         work: &mut DecodeWork,
     ) -> Result<(Vec<Transcript>, RunSetup), EngineError> {
-        let mut decode = Self::new(tm, mark, setup, model_id, backend);
+        let mut decode = Self::new(tm, mark, setup, model_id, Some(backend));
         decode.push(audio);
         work.merge(std::mem::take(&mut decode.work));
         decode.finish(work)
@@ -97,7 +113,10 @@ impl<'a> ChunkedDecode<'a> {
 
     /// Samples pushed so far.
     pub(super) fn samples(&self) -> usize {
-        self.chunker.samples()
+        match &self.input {
+            ChunkInput::LongForm(chunker) => chunker.samples(),
+            ChunkInput::Pauses { samples, .. } => *samples,
+        }
     }
 
     /// Chunks decoded so far.
@@ -116,8 +135,56 @@ impl<'a> ChunkedDecode<'a> {
         if self.failure.is_some() {
             return;
         }
-        let chunks = self.chunker.push(pcm);
-        self.decode(chunks);
+        match &mut self.input {
+            ChunkInput::LongForm(chunker) => {
+                let chunks = chunker.push(pcm);
+                self.decode(chunks);
+            }
+            ChunkInput::Pauses { pending, samples } => {
+                *samples += pcm.len();
+                pending.extend(pcm);
+            }
+        }
+    }
+
+    /// Capture sends a cut after the corresponding audio on the same FIFO.
+    pub(super) fn close_boundary(&mut self, end: usize) -> usize {
+        let ChunkInput::Pauses { pending, samples } = &mut self.input else {
+            return 0;
+        };
+        if *samples != end || pending.is_empty() || self.failure.is_some() {
+            return 0;
+        }
+        let pcm = std::mem::take(pending);
+        let size = pcm.len();
+        self.decode([pcm]);
+        size
+    }
+
+    pub(super) fn take_work(&mut self) -> DecodeWork {
+        std::mem::take(&mut self.work)
+    }
+
+    pub(super) fn closed_text(&self) -> String {
+        let texts: Vec<_> = self
+            .transcripts
+            .iter()
+            .map(|part| part.text.as_str())
+            .collect();
+        crate::audio_toolkit::chunking::join_transcripts(&texts)
+    }
+
+    pub(super) fn last_has_text(&self) -> bool {
+        self.transcripts
+            .last()
+            .is_some_and(|part| !part.text.trim().is_empty())
+    }
+
+    pub(super) fn ready_setup(&self) -> Option<&RunSetup> {
+        match &self.setup {
+            ChunkSetup::Ready(setup) => Some(setup),
+            ChunkSetup::Pending(_) => None,
+        }
     }
 
     /// Decodes what is left. Every chunk's transcript in order and the setup
@@ -127,7 +194,13 @@ impl<'a> ChunkedDecode<'a> {
         work: &mut DecodeWork,
     ) -> Result<(Vec<Transcript>, RunSetup), EngineError> {
         if self.failure.is_none() {
-            let chunks = self.chunker.finish();
+            let chunks = match &mut self.input {
+                ChunkInput::LongForm(chunker) => chunker.finish(),
+                ChunkInput::Pauses { pending, .. } if !pending.is_empty() => {
+                    vec![std::mem::take(pending)]
+                }
+                ChunkInput::Pauses { .. } => Vec::new(),
+            };
             self.decode(chunks);
         }
         work.merge(std::mem::take(&mut self.work));
@@ -149,7 +222,7 @@ impl<'a> ChunkedDecode<'a> {
         Ok((self.transcripts, *setup))
     }
 
-    fn decode(&mut self, chunks: Vec<Vec<f32>>) {
+    fn decode(&mut self, chunks: impl IntoIterator<Item = Vec<f32>>) {
         for chunk in chunks {
             if self.failure.is_some() {
                 return;

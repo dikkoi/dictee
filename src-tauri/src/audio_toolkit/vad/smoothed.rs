@@ -2,8 +2,7 @@ use super::{VadFrame, VadTailReport, VoiceActivityDetector};
 use anyhow::Result;
 use std::collections::VecDeque;
 
-/// One pre-roll buffer slot. `emitted` and `voiced` exist only to power the
-/// end-of-recording `tail_report()` diagnostic; they never affect emission.
+/// One pre-roll buffer slot, with its raw speech decision and delivery state.
 struct BufferedFrame {
     samples: Vec<f32>,
     emitted: bool,
@@ -125,6 +124,10 @@ impl VoiceActivityDetector for SmoothedVad {
 
     fn set_hangover_frames(&mut self, frames: usize) {
         self.hangover_frames = frames;
+    }
+
+    fn last_frame_voice(&self) -> Option<bool> {
+        self.frame_buffer.back().map(|frame| frame.voiced)
     }
 
     /// Trailing run of withheld frames plus smoothing state. Interior

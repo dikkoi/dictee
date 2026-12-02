@@ -43,6 +43,7 @@ export function PreviewControls() {
     <PreviewForm
       key={JSON.stringify(saved)}
       saved={saved}
+      vadEnabled={getSetting("vad_enabled") ?? true}
       save={async (draft) => {
         setResult(null);
         try {
@@ -62,6 +63,7 @@ export function PreviewControls() {
 
 function PreviewForm({
   saved,
+  vadEnabled,
   save,
   result,
   clearResult,
@@ -69,6 +71,7 @@ function PreviewForm({
   setAdvancedOpen,
 }: {
   saved: PreviewSettings;
+  vadEnabled: boolean;
   save: (draft: PreviewSettings) => Promise<void>;
   result: "saved" | "failed" | null;
   clearResult: () => void;
@@ -79,13 +82,16 @@ function PreviewForm({
   const [draft, setDraft] = useState(saved);
   const [saving, setSaving] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const vadChunking = draft.recognition === "vad_chunking";
+  const slidingWindow =
+    draft.recognition === "auto" || draft.recognition === "pseudo_streaming";
   const label = (key: string, value: string) =>
     t(`settings.preview.${key}`, { defaultValue: value });
   const field = "border border-current/20 rounded px-2 py-1 max-w-full";
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const v = draft.tuning;
+    const v = slidingWindow ? draft.tuning : saved.tuning;
     if (
       v.window_ms > v.max_window_ms ||
       v.overlap_ms + v.unstable_edge_ms >= v.window_ms
@@ -96,7 +102,7 @@ function PreviewForm({
     setInvalid(false);
     setSaving(true);
     try {
-      await save(draft);
+      await save({ ...draft, tuning: v });
     } finally {
       setSaving(false);
     }
@@ -123,20 +129,29 @@ function PreviewForm({
               <select
                 className={field}
                 value={draft.recognition}
-                onChange={(event) =>
+                onChange={(event) => {
+                  const recognition = event.target
+                    .value as PreviewSettings["recognition"];
                   setDraft({
                     ...draft,
-                    recognition: event.target
-                      .value as PreviewSettings["recognition"],
-                  })
-                }
+                    recognition,
+                    output:
+                      recognition === "vad_chunking" &&
+                      draft.output === "standard"
+                        ? "live_preview"
+                        : draft.output,
+                  });
+                }}
               >
                 <option value="auto">{label("auto", "Auto")}</option>
                 <option value="native_streaming">
                   {label("native_streaming", "Native Streaming")}
                 </option>
                 <option value="pseudo_streaming">
-                  {label("pseudo_streaming", "Pseudo-streaming")}
+                  {label("sliding_window", "Sliding Window")}
+                </option>
+                <option value="vad_chunking">
+                  {label("vad_chunking", "VAD Chunking")}
                 </option>
                 <option value="standard">
                   {label("standard", "Standard")}
@@ -161,33 +176,51 @@ function PreviewForm({
                 <option value="background_recognition">
                   {label("background_recognition", "Background Recognition")}
                 </option>
-                <option value="standard">
-                  {label("standard", "Standard")}
-                </option>
-              </select>
-            </label>
-            <label className="grid gap-1">
-              {label("profile", "Performance profile")}
-              <select
-                className={field}
-                value={draft.profile}
-                onChange={(event) =>
-                  setDraft({
-                    ...draft,
-                    profile: event.target.value as PreviewSettings["profile"],
-                  })
-                }
-              >
-                {(
-                  ["Fast", "Balanced", "Quality", "Adaptive", "Custom"] as const
-                ).map((name) => (
-                  <option key={name} value={name.toLowerCase()}>
-                    {label(name.toLowerCase(), name)}
+                {!vadChunking && (
+                  <option value="standard">
+                    {label("standard", "Standard")}
                   </option>
-                ))}
+                )}
               </select>
             </label>
+            {slidingWindow && (
+              <label className="grid gap-1">
+                {label("profile", "Performance profile")}
+                <select
+                  className={field}
+                  value={draft.profile}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      profile: event.target.value as PreviewSettings["profile"],
+                    })
+                  }
+                >
+                  {(
+                    [
+                      "Fast",
+                      "Balanced",
+                      "Quality",
+                      "Adaptive",
+                      "Custom",
+                    ] as const
+                  ).map((name) => (
+                    <option key={name} value={name.toLowerCase()}>
+                      {label(name.toLowerCase(), name)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
+        )}
+        {draft.enabled && vadChunking && !vadEnabled && (
+          <p role="status">
+            {label(
+              "vad_required",
+              "VAD Chunking uses Standard while voice activity detection is off.",
+            )}
+          </p>
         )}
         {draft.enabled && (
           <details
@@ -196,31 +229,33 @@ function PreviewForm({
             onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
           >
             <summary>{label("advanced", "Advanced preview settings")}</summary>
-            <label className="grid gap-1">
-              {label("finalization", "Final recognition")}
-              <select
-                className={field}
-                value={draft.finalization}
-                onChange={(event) =>
-                  setDraft({
-                    ...draft,
-                    finalization: event.target
-                      .value as PreviewSettings["finalization"],
-                  })
-                }
-              >
-                <option value="full_quality">
-                  {label("full_quality", "Full Quality")}
-                </option>
-                <option value="reuse_preview">
-                  {label("reuse_preview", "Reuse Preview")}
-                </option>
-                <option value="adaptive">
-                  {label("adaptive", "Adaptive")}
-                </option>
-              </select>
-            </label>
-            {draft.profile === "custom" && (
+            {slidingWindow && (
+              <label className="grid gap-1">
+                {label("finalization", "Final recognition")}
+                <select
+                  className={field}
+                  value={draft.finalization}
+                  onChange={(event) =>
+                    setDraft({
+                      ...draft,
+                      finalization: event.target
+                        .value as PreviewSettings["finalization"],
+                    })
+                  }
+                >
+                  <option value="full_quality">
+                    {label("full_quality", "Full Quality")}
+                  </option>
+                  <option value="reuse_preview">
+                    {label("reuse_preview", "Reuse Preview")}
+                  </option>
+                  <option value="adaptive">
+                    {label("adaptive", "Adaptive")}
+                  </option>
+                </select>
+              </label>
+            )}
+            {slidingWindow && draft.profile === "custom" && (
               <div className="grid gap-3 sm:grid-cols-2">
                 {numbers.map(([key, text, min, max, step]) => (
                   <label key={key} className="grid gap-1">
@@ -269,21 +304,23 @@ function PreviewForm({
               />
               {label("warmup", "Warm up the model after loading")}
             </label>
-            <button
-              className={field}
-              type="button"
-              onClick={() => {
-                clearResult();
-                setDraft({
-                  ...draft,
-                  profile: "balanced",
-                  tuning: defaultTuning,
-                });
-                setInvalid(false);
-              }}
-            >
-              {label("reset", "Reset preview tuning")}
-            </button>
+            {slidingWindow && (
+              <button
+                className={field}
+                type="button"
+                onClick={() => {
+                  clearResult();
+                  setDraft({
+                    ...draft,
+                    profile: "balanced",
+                    tuning: defaultTuning,
+                  });
+                  setInvalid(false);
+                }}
+              >
+                {label("reset", "Reset preview tuning")}
+              </button>
+            )}
           </details>
         )}
         {invalid && (

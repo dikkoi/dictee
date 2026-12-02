@@ -1,5 +1,5 @@
 use crate::audio_toolkit::{
-    audio::{AudioFrameCallback, LevelCallback},
+    audio::{AudioBoundaryCallback, AudioFrameCallback, LevelCallback},
     vad::{
         frames_for_duration_ms, EarshotVad, SmoothedVad, VAD_OFFLINE_HANGOVER_MS, VAD_ONSET_MS,
         VAD_PREFILL_MS, VAD_STREAMING_HANGOVER_MS,
@@ -489,6 +489,7 @@ pub struct AudioRecordingManager {
     /// VAD-passed frames for live streaming, via a shared `StreamRouter`
     /// (captured directly, not via Tauri state — see its docs).
     on_audio: AudioFrameCallback,
+    on_boundary: AudioBoundaryCallback,
     is_open: Arc<Mutex<bool>>,
     is_recording: Arc<Mutex<bool>>,
     mute_state: Arc<Mutex<MuteState>>,
@@ -533,7 +534,9 @@ impl AudioRecordingManager {
             let app_handle = app.clone();
             Arc::new(move |levels| utils::emit_levels(&app_handle, &levels))
         };
-        let on_audio: AudioFrameCallback = Arc::new(move |frame| stream_router.feed(frame));
+        let router = Arc::clone(&stream_router);
+        let on_audio: AudioFrameCallback = Arc::new(move |frame| router.feed(frame));
+        let on_boundary: AudioBoundaryCallback = Arc::new(move |end| stream_router.boundary(end));
 
         let manager = Self {
             state: Arc::new(Mutex::new(RecordingState::Idle)),
@@ -546,6 +549,7 @@ impl AudioRecordingManager {
             airpods_mode: Arc::new(AtomicBool::new(settings.airpods_mode)),
             on_levels,
             on_audio,
+            on_boundary,
             is_open: Arc::new(Mutex::new(false)),
             is_recording: Arc::new(Mutex::new(false)),
             mute_state: Arc::new(Mutex::new(MuteState::default())),
@@ -1068,7 +1072,8 @@ impl AudioRecordingManager {
                 Arc::clone(&self.on_levels),
                 Arc::clone(&self.on_audio),
                 ready_tx,
-            );
+            )
+            .with_boundaries(Arc::clone(&self.on_boundary));
 
             let recorder = self.recorder.lock().unwrap();
             let Some(microphone) = recorder.as_ref() else {
@@ -1241,7 +1246,11 @@ impl AudioRecordingManager {
         self.cancel_generation.load(Ordering::Acquire) != generation
     }
 
-    pub fn stop_recording(&self, binding_id: &str, cancel_generation: u64) -> Option<(Vec<f32>, usize, usize)> {
+    pub fn stop_recording(
+        &self,
+        binding_id: &str,
+        cancel_generation: u64,
+    ) -> Option<(Vec<f32>, usize, usize)> {
         self.invalidate_recording_readiness();
         let mut state = self.state.lock().unwrap();
 

@@ -1096,7 +1096,7 @@ transcriptionJob: "transcription-job"
  * object, so a partial store can never fail the whole load (#1619).
  * Field-level defaults below take precedence where present.
  */
-export type RecognitionMode = "auto" | "native_streaming" | "pseudo_streaming" | "standard";
+export type RecognitionMode = "auto" | "native_streaming" | "pseudo_streaming" | "vad_chunking" | "standard";
 export type RecognitionOutput = "live_preview" | "background_recognition" | "standard";
 export type PreviewProfile = "fast" | "balanced" | "quality" | "adaptive" | "custom";
 export type PreviewTuning = {

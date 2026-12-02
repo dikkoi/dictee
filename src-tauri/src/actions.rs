@@ -580,6 +580,8 @@ impl ShortcutAction for TranscribeAction {
             .unwrap_or(false);
         let vad_policy = if !settings.vad_enabled {
             VadPolicy::Disabled
+        } else if settings.preview.vad_chunking(true) {
+            VadPolicy::Pauses
         } else if settings.preview.native(model_supports_streaming) {
             VadPolicy::Streaming
         } else {
@@ -596,7 +598,7 @@ impl ShortcutAction for TranscribeAction {
             && live_decode(expected_model, settings.long_form_chunking) != LiveDecode::None
             || settings.preview.during_recording()
         {
-            tm.start_stream(settings.preview);
+            tm.start_stream(settings.preview, vad_policy == VadPolicy::Pauses);
         }
         let plan_elapsed = plan_started.elapsed();
 
@@ -605,7 +607,11 @@ impl ShortcutAction for TranscribeAction {
         // pill instead of an oversized transparent live window.
         let overlay_started = Instant::now();
         match settings.overlay_style {
-            OverlayStyle::Live if settings.preview.show_live(model_supports_streaming) => {
+            OverlayStyle::Live
+                if settings
+                    .preview
+                    .show_live(model_supports_streaming, settings.vad_enabled) =>
+            {
                 utils::show_streaming_overlay(app)
             }
             OverlayStyle::Live | OverlayStyle::Minimal => show_recording_overlay(app),

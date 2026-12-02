@@ -159,6 +159,47 @@ fn vad_keeps_speech_frames_only() {
 }
 
 #[test]
+fn pause_boundaries_follow_delivered_audio_and_leave_the_tail_for_stop() {
+    let h = harness(VadPolicy::Pauses);
+    let (tx, rx) = mpsc::channel();
+    let fed = Arc::clone(&h.fed);
+    let mut sink = h.sink.with_boundaries(Arc::new(move |end| {
+        assert_eq!(fed.lock().unwrap().len(), end);
+        tx.send(end).unwrap();
+    }));
+    let speech = [0.5; FRAME];
+    let silence = [0.0; FRAME];
+    for _ in 0..16_000 / FRAME {
+        sink.process_chunk(chunk(&speech, FRAME));
+    }
+    for _ in 0..16_000 / FRAME - 1 {
+        sink.process_chunk(chunk(&silence, FRAME));
+    }
+    assert!(rx.try_recv().is_err());
+    sink.process_chunk(chunk(&silence, FRAME));
+    assert_eq!(rx.try_recv().unwrap(), 16_000);
+    sink.process_chunk(chunk(&silence, FRAME));
+    assert!(rx.try_recv().is_err());
+    sink.process_chunk(chunk(&speech, FRAME));
+    assert_eq!(sink.finish().samples.len(), 16_000 + FRAME);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn continuous_speech_closes_a_chunk_at_thirty_seconds() {
+    let (tx, rx) = mpsc::channel();
+    let mut boundaries = super::PauseBoundaries {
+        send: Arc::new(move |end| tx.send(end).unwrap()),
+        last_cut: 0,
+        quiet: 0,
+    };
+    boundaries.observe(30 * 16_000 - FRAME, FRAME, true, true);
+    assert!(rx.try_recv().is_err());
+    boundaries.observe(30 * 16_000, FRAME, true, true);
+    assert_eq!(rx.try_recv().unwrap(), 30 * 16_000);
+}
+
+#[test]
 fn each_recording_resets_the_detector_with_its_policys_hangover() {
     let offline = harness(VadPolicy::Offline);
     assert_eq!(*offline.hangover.lock().unwrap(), Some(10));

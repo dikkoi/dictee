@@ -9,7 +9,7 @@ use log::{debug, error, info};
 use transcribe_cpp::StreamOptions;
 
 use super::chunked::{ChunkSetup, ChunkedDecode, PendingSetup};
-use super::dictation_perf::LivePerf;
+use super::dictation_perf::{LivePerf, PreviewPerf};
 use super::policy::LiveDecode;
 use super::preview::Preview;
 use super::{
@@ -25,6 +25,17 @@ pub(super) struct LiveSession<'a> {
     decoder: LiveDecoder<'a>,
     preview: Option<Preview<'a>>,
     model_id: String,
+    vad_chunks: Option<VadChunkDelivery<'a>>,
+}
+
+/// A VAD chunk becomes visible only once its final recognition has finished.
+struct VadChunkDelivery<'a> {
+    tm: &'a TranscriptionManager,
+    stopped: Arc<AtomicBool>,
+    started: Instant,
+    session_id: u32,
+    visible: bool,
+    perf: PreviewPerf,
 }
 
 enum LiveDecoder<'a> {
@@ -74,7 +85,7 @@ impl<'a> LiveSession<'a> {
                 tm,
                 preview,
                 setup,
-                stopped,
+                Arc::clone(&stopped),
                 script,
                 plan.detects(),
                 session_id,
@@ -92,9 +103,9 @@ impl<'a> LiveSession<'a> {
                     StreamSession::begin(tm, info, &settings, &setup, model_id, visible, started)?;
                 LiveDecoder::Stream(stream, Box::new(setup))
             }
-            LiveDecode::Chunked => {
-                info!("Live long-form chunking started (model '{}')", model_id);
-                let backend = settings.vad_backend;
+            LiveDecode::Chunked | LiveDecode::VadChunks => {
+                let backend = (mode == LiveDecode::Chunked).then_some(settings.vad_backend);
+                info!("Live chunking started (mode={mode:?}, model='{model_id}')");
                 LiveDecoder::Chunked(Box::new(ChunkedDecode::new(
                     tm,
                     tm.engine.cancel_mark(),
@@ -108,11 +119,65 @@ impl<'a> LiveSession<'a> {
                 )))
             }
         };
+        let vad_chunks = (mode == LiveDecode::VadChunks).then(|| {
+            tm.stream_active.store(visible, Ordering::Release);
+            VadChunkDelivery {
+                tm,
+                stopped,
+                started,
+                session_id,
+                visible,
+                perf: PreviewPerf::default(),
+            }
+        });
         Some(Self {
             decoder,
             preview,
             model_id: model_id.to_owned(),
+            vad_chunks,
         })
+    }
+
+    pub(super) fn boundary(&mut self, end: usize) {
+        let (LiveDecoder::Chunked(chunks), Some(delivery)) =
+            (&mut self.decoder, &mut self.vad_chunks)
+        else {
+            return;
+        };
+        let started = Instant::now();
+        let samples = chunks.close_boundary(end);
+        if samples == 0 || delivery.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let confirmed = if !chunks.failed() && chunks.last_has_text() {
+            samples
+        } else {
+            0
+        };
+        delivery
+            .perf
+            .record_chunk(started.elapsed(), chunks.take_work(), confirmed);
+        if delivery.visible && confirmed > 0 {
+            let settings = get_settings(&delivery.tm.app_handle);
+            let Some(setup) = chunks.ready_setup() else {
+                return;
+            };
+            let script = PreviewScript::new(
+                settings.chinese_script,
+                &setup.output_language(&settings, None),
+            );
+            let (text, _) = script.convert(&chunks.closed_text(), "");
+            delivery
+                .perf
+                .first_text
+                .get_or_insert_with(|| delivery.started.elapsed());
+            emit_stream_text(
+                &delivery.tm.app_handle,
+                &text,
+                "",
+                Some(delivery.session_id),
+            );
+        }
     }
 
     pub(super) fn feed(&mut self, pcm: Vec<f32>) {
@@ -152,7 +217,13 @@ impl<'a> LiveSession<'a> {
                     }
                 }))
             }
-            LiveDecoder::Chunked(chunks) => finish_chunks(*chunks, audio.len(), perf),
+            LiveDecoder::Chunked(chunks) => {
+                let vad = self.vad_chunks.is_some();
+                if let Some(delivery) = self.vad_chunks {
+                    perf.preview = delivery.perf;
+                }
+                finish_chunks(*chunks, audio.len(), perf, vad)
+            }
         }
     }
 }
@@ -161,6 +232,7 @@ fn finish_chunks(
     chunks: ChunkedDecode<'_>,
     recorded_samples: usize,
     perf: &mut LivePerf,
+    vad: bool,
 ) -> Result<Option<RunOutcome>, EngineError> {
     // A failure stops the decode short of the recording; report the failure.
     if chunks.samples() != recorded_samples && !chunks.failed() {
@@ -169,6 +241,9 @@ fn finish_chunks(
             chunks.samples(),
             recorded_samples
         );
+        if vad {
+            perf.fallback = Some("vad_chunk_audio_mismatch");
+        }
         return Ok(None);
     }
     let while_recording = chunks.decoded();
@@ -181,12 +256,15 @@ fn finish_chunks(
                     transcripts.len()
                 );
             }
-            perf.applied = Some(if while_recording == 0 {
+            let (text, model_detected_language) = join_chunks(transcripts);
+            perf.applied = Some(if vad {
+                perf.preview.reused_samples = perf.preview.confirmed_samples;
+                "VadChunking"
+            } else if while_recording == 0 {
                 "FullQuality"
             } else {
                 "LiveChunks"
             });
-            let (text, model_detected_language) = join_chunks(transcripts);
             Ok(Some(RunOutcome {
                 setup,
                 text,
@@ -196,6 +274,9 @@ fn finish_chunks(
         Err(EngineError::Cancelled) => Err(EngineError::Cancelled),
         Err(e) => {
             info!("Live chunks failed ({}); transcribing in batch", e);
+            if vad {
+                perf.fallback = Some("vad_chunk_decode_failed");
+            }
             Ok(None)
         }
     }

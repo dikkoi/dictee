@@ -8,6 +8,7 @@ pub enum RecognitionMode {
     Auto,
     NativeStreaming,
     PseudoStreaming,
+    VadChunking,
     Standard,
 }
 
@@ -124,9 +125,15 @@ impl PreviewSettings {
             }
     }
 
-    pub fn show_live(self, native_supported: bool) -> bool {
+    pub fn vad_chunking(self, vad_enabled: bool) -> bool {
+        vad_enabled && self.during_recording() && self.recognition == RecognitionMode::VadChunking
+    }
+
+    pub fn show_live(self, native_supported: bool, vad_enabled: bool) -> bool {
         (!self.enabled || self.output.shows_preview())
-            && (self.native(native_supported) || self.pseudo(native_supported))
+            && (self.native(native_supported)
+                || self.pseudo(native_supported)
+                || self.vad_chunking(vad_enabled))
     }
 
     pub fn effective_tuning(self) -> PreviewTuning {

@@ -45,6 +45,12 @@ pub trait VoiceActivityDetector: Send + Sync {
     /// subsequent frames. Detectors without a smoothing tail can ignore this.
     fn set_hangover_frames(&mut self, _frames: usize) {}
 
+    /// For detectors that smooth their output, the latest frame's decision
+    /// before hangover and pre-roll.
+    fn last_frame_voice(&self) -> Option<bool> {
+        None
+    }
+
     /// End-of-recording diagnostic snapshot, taken after the final frame.
     /// Purely observational — implementations must not change what they emit.
     /// Detectors without smoothing state return None.

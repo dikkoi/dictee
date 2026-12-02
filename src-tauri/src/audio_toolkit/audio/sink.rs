@@ -17,6 +17,8 @@ pub enum VadPolicy {
     Offline,
     /// VAD profile with a longer post-speech tail for streaming-capable models.
     Streaming,
+    /// Keep offline filtering and notify the consumer when a speech chunk closes.
+    Pauses,
 }
 
 /// A single VAD engine plus the two hangover-tail lengths its smoothing wrapper
@@ -56,7 +58,9 @@ impl CaptureVad {
     fn hangover_for(&self, policy: VadPolicy) -> usize {
         match policy {
             VadPolicy::Streaming => self.streaming_hangover_frames,
-            VadPolicy::Offline | VadPolicy::Disabled => self.offline_hangover_frames,
+            VadPolicy::Offline | VadPolicy::Disabled | VadPolicy::Pauses => {
+                self.offline_hangover_frames
+            }
         }
     }
 }
@@ -66,6 +70,7 @@ pub type LevelCallback = Arc<dyn Fn(Vec<f32>) + Send + Sync + 'static>;
 /// Receives each 16 kHz mono frame that passes the recording's VAD policy, in
 /// order. Used to feed live streaming transcription as audio arrives.
 pub type AudioFrameCallback = Arc<dyn Fn(&[f32]) + Send + Sync + 'static>;
+pub type AudioBoundaryCallback = Arc<dyn Fn(usize) + Send + Sync + 'static>;
 
 /// What a finished recording hands back.
 pub struct CapturedAudio {
@@ -94,6 +99,37 @@ pub struct CaptureSink {
     samples: Vec<f32>,
     raw_samples: usize,
     heard_sound: bool,
+    boundaries: Option<PauseBoundaries>,
+}
+
+struct PauseBoundaries {
+    send: AudioBoundaryCallback,
+    last_cut: usize,
+    quiet: usize,
+}
+
+impl PauseBoundaries {
+    fn observe(&mut self, samples: usize, input_samples: usize, voiced: bool, kept: bool) {
+        let rate = constants::WHISPER_SAMPLE_RATE as usize;
+        let length = samples - self.last_cut;
+        self.quiet = if voiced {
+            0
+        } else {
+            self.quiet.saturating_add(input_samples)
+        };
+        // Let the normal VAD hangover finish before cutting. For continuous
+        // speech prefer a shorter pause after 20 s, with a 30 s upper bound.
+        let pause = if length >= 20 * rate {
+            3 * rate / 5
+        } else {
+            rate
+        };
+        // Sub-second recordings use the recorder's padded batch path.
+        if (samples >= rate && length > 0 && !kept && self.quiet >= pause) || length >= 30 * rate {
+            (self.send)(samples);
+            self.last_cut = samples;
+        }
+    }
 }
 
 /// Spectrum window at 16 kHz: 32 ms, near the overlay's ~30 Hz refresh.
@@ -131,7 +167,19 @@ impl CaptureSink {
             samples: Vec::new(),
             raw_samples: 0,
             heard_sound: false,
+            boundaries: None,
         }
+    }
+
+    pub fn with_boundaries(mut self, send: AudioBoundaryCallback) -> Self {
+        if self.policy == VadPolicy::Pauses {
+            self.boundaries = Some(PauseBoundaries {
+                send,
+                last_cut: 0,
+                quiet: 0,
+            });
+        }
+        self
     }
 
     /// The detector, from a sink that never recorded (its start failed).
@@ -196,14 +244,17 @@ impl Sink for CaptureSink {
 
         // The detector needs whole frames, so the final chunk goes in with its
         // zero padding; at most one frame of silence reaches the recording.
-        match self
-            .vad
-            .detector
-            .push_frame(chunk.samples)
-            .unwrap_or(VadFrame::Speech(chunk.samples))
-        {
+        let decision = self.vad.detector.push_frame(chunk.samples);
+        let failed = decision.is_err();
+        let frame = decision.unwrap_or(VadFrame::Speech(chunk.samples));
+        let kept = frame.is_speech();
+        match frame {
             VadFrame::Speech(frame) => Self::emit(&mut self.samples, &self.on_audio, frame),
             VadFrame::Noise => {}
+        }
+        if let Some(boundaries) = self.boundaries.as_mut() {
+            let voiced = failed || self.vad.detector.last_frame_voice().unwrap_or(kept);
+            boundaries.observe(self.samples.len(), real.len(), voiced, kept);
         }
     }
 }

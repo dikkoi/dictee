@@ -31,6 +31,8 @@ pub enum LiveDecode {
     /// Long audio is cut at pauses and each chunk decoded once its cut is
     /// certain.
     Chunked,
+    /// Decode speech ranges closed by the capture VAD.
+    VadChunks,
     /// Nothing until the recording stops; then it is decoded in batch.
     None,
 }

@@ -46,6 +46,12 @@ pub(super) struct PreviewPerf {
 }
 
 impl PreviewPerf {
+    pub fn record_chunk(&mut self, elapsed: Duration, work: DecodeWork, confirmed: usize) {
+        self.wall_ms.push(elapsed.as_secs_f64() * 1000.0);
+        self.work.merge(work);
+        self.confirmed_samples += confirmed;
+    }
+
     pub fn record_pass(
         &mut self,
         elapsed: Duration,
@@ -106,6 +112,9 @@ impl DictationPerf {
 
     pub(super) fn note_batch_fallback(&mut self, supports_streaming: bool) {
         let settings = self.live.requested.unwrap_or(self.requested);
+        if self.live.applied == Some("FullQuality") && settings.vad_chunking(true) {
+            self.live.fallback.get_or_insert("vad_chunking_unavailable");
+        }
         if self.live.applied == Some("FullQuality")
             && settings.pseudo(supports_streaming)
             && settings.finalization != PreviewFinalization::FullQuality
@@ -133,7 +142,11 @@ impl DictationPerf {
         } else {
             "Standard".to_owned()
         };
-        let requested = format!("{mode}/{:?}", requested.finalization);
+        let requested = if requested.vad_chunking(true) {
+            mode
+        } else {
+            format!("{mode}/{:?}", requested.finalization)
+        };
         let redo = preview.tail.samples + self.live.batch.samples;
         let redo_known = applied != "NativeStreaming";
         log::debug!(
@@ -154,7 +167,7 @@ impl DictationPerf {
             percent(preview.confirmed_samples, self.vad_samples),
             percent(preview.reused_samples, self.vad_samples),
             number(redo_known.then(|| seconds(redo))),
-            work_rtf(&preview.tail),
+            work_rtf(if applied == "VadChunking" { &self.live.batch } else { &preview.tail }),
             number(self.finalization.and_then(|d| ratio(self.vad_samples, d.as_secs_f64()))),
             millis(self.finalization),
             millis(paste.map(|(start, end)| end.saturating_duration_since(start))),

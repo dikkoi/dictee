@@ -110,6 +110,7 @@ pub struct StreamPhaseEvent {
 /// is processed before finalize runs.
 enum StreamCmd {
     Feed(Vec<f32>),
+    Boundary(usize),
     /// Flush the live decode and reply with what it decoded, or `None` if
     /// there is no usable live result (caller should fall back to batch
     /// transcription). `Err(Cancelled)` if the finalize itself was cancelled.
@@ -192,6 +193,12 @@ impl StreamRouter {
         }
         if let Some(route) = self.route.lock().unwrap().as_ref() {
             let _ = route.tx.send(StreamCmd::Feed(frame.to_vec()));
+        }
+    }
+
+    pub fn boundary(&self, end: usize) {
+        if let Some(route) = self.route.lock().unwrap().as_ref() {
+            let _ = route.tx.send(StreamCmd::Boundary(end));
         }
     }
 
@@ -918,7 +925,7 @@ impl TranscriptionManager {
     /// worker idles until finalize/cancel and reports `None` so the caller
     /// falls back to batch transcription. Frames sent before the decode begins
     /// queue on the channel and are not lost.
-    pub fn start_stream(&self, preview: crate::settings::PreviewSettings) {
+    pub fn start_stream(&self, preview: crate::settings::PreviewSettings, vad_chunks: bool) {
         if self.router.is_open() || self.active_stream_worker.load(Ordering::Acquire) != 0 {
             warn!("start_stream called while a stream worker is already active");
             return;
@@ -943,7 +950,15 @@ impl TranscriptionManager {
         let manager = self.clone();
         let started = Instant::now();
         thread::spawn(move || {
-            manager.run_stream_worker(rx, cancelled, worker_id, preview, preview_stopped, started)
+            manager.run_stream_worker(
+                rx,
+                cancelled,
+                worker_id,
+                preview,
+                preview_stopped,
+                started,
+                vad_chunks,
+            )
         });
     }
 
@@ -955,6 +970,7 @@ impl TranscriptionManager {
         preview: crate::settings::PreviewSettings,
         preview_stopped: Arc<AtomicBool>,
         started: Instant,
+        vad_chunks: bool,
     ) {
         let _worker = StreamWorkerGuard {
             worker_id,
@@ -1000,7 +1016,9 @@ impl TranscriptionManager {
         let pseudo = preview.pseudo(traits.streaming);
         traits.streaming = preview.native(traits.streaming);
         let settings = get_settings(&self.app_handle);
-        let mode = if preview.enabled && !pseudo && !traits.streaming {
+        let mode = if vad_chunks {
+            policy::LiveDecode::VadChunks
+        } else if preview.enabled && !pseudo && !traits.streaming {
             policy::LiveDecode::None
         } else {
             live_decode(traits, settings.long_form_chunking)
@@ -1044,6 +1062,11 @@ impl TranscriptionManager {
                     }
                     self.touch_activity();
                     session.feed(pcm);
+                }
+                StreamCmd::Boundary(end) => {
+                    if !cancelled.load(Ordering::Acquire) {
+                        session.boundary(end);
+                    }
                 }
                 StreamCmd::Finalize { reply, audio } => {
                     let mut perf = LivePerf {
@@ -2024,7 +2047,7 @@ fn cpp_translation_task(
 fn drain_until_finalize(rx: mpsc::Receiver<StreamCmd>) {
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            StreamCmd::Feed(_) => {}
+            StreamCmd::Feed(_) | StreamCmd::Boundary(_) => {}
             StreamCmd::Finalize { reply, .. } => {
                 let _ = reply.send((Ok(None), LivePerf::default()));
                 break;
