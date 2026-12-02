@@ -1418,6 +1418,23 @@ pub fn change_vad_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), S
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_preview_setting(
+    app: AppHandle,
+    preview: settings::PreviewSettings,
+) -> Result<(), String> {
+    preview.tuning.validate()?;
+    #[cfg(target_os = "windows")]
+    if preview.live_dictation() {
+        crate::live_dictation::watch_focus();
+    }
+    let mut current = settings::get_settings(&app);
+    current.preview = preview;
+    settings::write_settings(&app, current);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_long_form_chunking_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.long_form_chunking = enabled;

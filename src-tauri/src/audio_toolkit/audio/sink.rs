@@ -92,6 +92,32 @@ pub struct CaptureSink {
     ready: Option<mpsc::Sender<()>>,
     samples: Vec<f32>,
     heard_sound: bool,
+    #[cfg(target_os = "windows")]
+    pause: Option<Pause>,
+}
+
+#[cfg(target_os = "windows")]
+struct Pause {
+    on_pause: Box<dyn Fn() + Send + Sync>,
+    threshold: usize,
+    quiet: usize,
+    armed: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl Pause {
+    fn observe(&mut self, voiced: bool, samples: usize) {
+        if voiced {
+            self.armed = true;
+            self.quiet = 0;
+        } else if self.armed {
+            self.quiet += samples;
+            if self.quiet >= self.threshold {
+                self.armed = false;
+                (self.on_pause)();
+            }
+        }
+    }
 }
 
 /// Spectrum window at 16 kHz: 32 ms, near the overlay's ~30 Hz refresh.
@@ -128,7 +154,23 @@ impl CaptureSink {
             ready: Some(ready),
             samples: Vec::new(),
             heard_sound: false,
+            #[cfg(target_os = "windows")]
+            pause: None,
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn with_pauses(mut self, ms: u32, callback: impl Fn() + Send + Sync + 'static) -> Self {
+        if self.policy == VadPolicy::Disabled {
+            self.vad.detector.reset();
+        }
+        self.pause = Some(Pause {
+            on_pause: Box::new(callback),
+            threshold: ms as usize * constants::WHISPER_SAMPLE_RATE as usize / 1000,
+            quiet: 0,
+            armed: false,
+        });
+        self
     }
 
     /// The detector, from a sink that never recorded (its start failed).
@@ -186,19 +228,36 @@ impl Sink for CaptureSink {
 
         if self.policy == VadPolicy::Disabled {
             Self::emit(&mut self.samples, &self.on_audio, real);
+            #[cfg(target_os = "windows")]
+            if let Some(pause) = &mut self.pause {
+                let voiced = match self.vad.detector.push_frame(chunk.samples) {
+                    Ok(frame) => {
+                        let fallback = frame.is_speech();
+                        self.vad.detector.last_frame_voice().unwrap_or(fallback)
+                    }
+                    Err(_) => true,
+                };
+                pause.observe(voiced, real.len());
+            }
             return;
         }
 
         // The detector needs whole frames, so the final chunk goes in with its
         // zero padding; at most one frame of silence reaches the recording.
-        match self
-            .vad
-            .detector
-            .push_frame(chunk.samples)
-            .unwrap_or(VadFrame::Speech(chunk.samples))
-        {
+        let decision = self.vad.detector.push_frame(chunk.samples);
+        #[cfg(target_os = "windows")]
+        let decision_ok = decision.is_ok();
+        let frame = decision.unwrap_or(VadFrame::Speech(chunk.samples));
+        #[cfg(target_os = "windows")]
+        let fallback = frame.is_speech();
+        match frame {
             VadFrame::Speech(frame) => Self::emit(&mut self.samples, &self.on_audio, frame),
             VadFrame::Noise => {}
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(pause) = &mut self.pause {
+            let voiced = !decision_ok || self.vad.detector.last_frame_voice().unwrap_or(fallback);
+            pause.observe(voiced, real.len());
         }
     }
 }

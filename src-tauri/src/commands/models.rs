@@ -213,6 +213,7 @@ pub fn switch_active_model(app: &AppHandle, model_id: &str) -> Result<(), String
         return Err(e.to_string());
     }
 
+    transcription_manager.warmup_after_selection();
     Ok(())
 }
 

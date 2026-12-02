@@ -398,6 +398,8 @@ impl std::ops::DerefMut for SecretMap {
 #[derive(Serialize, Deserialize, Debug, Clone, Type)]
 #[serde(default)]
 pub struct AppSettings {
+    #[serde(default)]
+    pub preview: PreviewSettings,
     /// Internal settings schema marker for one-time migrations. Fresh installs
     /// start at the current version; existing stores missing this key are
     /// treated as version 0 and migrated forward.
@@ -638,6 +640,9 @@ fn default_overlay_style() -> OverlayStyle {
 fn default_vad_enabled() -> bool {
     true
 }
+
+mod preview;
+pub use preview::{PreviewFinalization, PreviewProfile, PreviewSettings, PreviewTuning};
 
 fn default_long_form_chunking() -> bool {
     true
@@ -1073,6 +1078,7 @@ pub fn get_default_settings() -> AppSettings {
         vad_enabled: default_vad_enabled(),
         vad_backend: VadBackend::default(),
         long_form_chunking: default_long_form_chunking(),
+        preview: PreviewSettings::default(),
         language_detection: LanguageDetectionMode::default(),
         language_detection_window_secs: default_language_detection_window_secs(),
         overlay_style: default_overlay_style(),

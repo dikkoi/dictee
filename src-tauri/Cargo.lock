@@ -2459,80 +2459,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "handy"
-version = "0.10.2"
-dependencies = [
- "anyhow",
- "arboard",
- "chrono",
- "clap",
- "earshot",
- "enigo",
- "env_filter",
- "ferrous-opencc",
- "futures-util",
- "gtk",
- "gtk-layer-shell",
- "handy-keys",
- "handy-recorder",
- "hf-hub",
- "hound",
- "isolang",
- "libc",
- "log",
- "natural",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "objc2-service-management",
- "once_cell",
- "opusic-sys",
- "rdev",
- "regex",
- "reqwest 0.12.28",
- "rodio",
- "rubato",
- "rusqlite",
- "rusqlite_migration",
- "rustfft",
- "serde",
- "serde_json",
- "sha2",
- "signal-hook",
- "specta",
- "specta-typescript",
- "strsim",
- "symphonia",
- "symphonia-adapter-libopus",
- "sys-locale",
- "tauri",
- "tauri-build",
- "tauri-nspanel",
- "tauri-plugin-autostart",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-dialog",
- "tauri-plugin-fs",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-log",
- "tauri-plugin-macos-permissions",
- "tauri-plugin-opener",
- "tauri-plugin-os",
- "tauri-plugin-process",
- "tauri-plugin-single-instance",
- "tauri-plugin-store",
- "tauri-plugin-updater",
- "tauri-specta",
- "tempfile",
- "tokio",
- "transcribe-cpp",
- "webkit2gtk-sys",
- "webview2-com",
- "whatlang",
- "windows 0.61.3",
- "winreg 0.55.0",
-]
-
-[[package]]
 name = "handy-cpal"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3266,6 +3192,80 @@ dependencies = [
  "bitflags 2.11.0",
  "serde",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "klavishnitsa"
+version = "0.10.2"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "chrono",
+ "clap",
+ "earshot",
+ "enigo",
+ "env_filter",
+ "ferrous-opencc",
+ "futures-util",
+ "gtk",
+ "gtk-layer-shell",
+ "handy-keys",
+ "handy-recorder",
+ "hf-hub",
+ "hound",
+ "isolang",
+ "libc",
+ "log",
+ "natural",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-service-management",
+ "once_cell",
+ "opusic-sys",
+ "rdev",
+ "regex",
+ "reqwest 0.12.28",
+ "rodio",
+ "rubato",
+ "rusqlite",
+ "rusqlite_migration",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "specta",
+ "specta-typescript",
+ "strsim",
+ "symphonia",
+ "symphonia-adapter-libopus",
+ "sys-locale",
+ "tauri",
+ "tauri-build",
+ "tauri-nspanel",
+ "tauri-plugin-autostart",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tauri-plugin-fs",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-log",
+ "tauri-plugin-macos-permissions",
+ "tauri-plugin-opener",
+ "tauri-plugin-os",
+ "tauri-plugin-process",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-store",
+ "tauri-plugin-updater",
+ "tauri-specta",
+ "tempfile",
+ "tokio",
+ "transcribe-cpp",
+ "webkit2gtk-sys",
+ "webview2-com",
+ "whatlang",
+ "windows 0.61.3",
+ "winreg 0.55.0",
 ]
 
 [[package]]
@@ -7342,24 +7342,31 @@ dependencies = [
 
 [[package]]
 name = "transcribe-cpp"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cf6687b4c73890aea4515632afb1586d48998f22f38e02e3cfbcd7d1543cd4a"
+version = "0.5.2"
+source = "git+https://github.com/nikita-ashihmin/transcribe.cpp.git?rev=65364422918c0932c95c26459c86cc07619ca706#65364422918c0932c95c26459c86cc07619ca706"
 dependencies = [
  "log",
  "serde",
  "thiserror 2.0.18",
  "transcribe-cpp-sys",
+ "transcribe-cpp-types",
 ]
 
 [[package]]
 name = "transcribe-cpp-sys"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32f94fb1e9a3033101bbd500d02993cfc95e315f24417038fd42f1fd80e1059a"
+version = "0.5.2"
+source = "git+https://github.com/nikita-ashihmin/transcribe.cpp.git?rev=65364422918c0932c95c26459c86cc07619ca706#65364422918c0932c95c26459c86cc07619ca706"
 dependencies = [
  "cmake",
  "serde_json",
+]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.5.2"
+source = "git+https://github.com/nikita-ashihmin/transcribe.cpp.git?rev=65364422918c0932c95c26459c86cc07619ca706#65364422918c0932c95c26459c86cc07619ca706"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

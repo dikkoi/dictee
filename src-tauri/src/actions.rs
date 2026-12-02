@@ -521,9 +521,12 @@ impl ShortcutAction for TranscribeAction {
         // Load model in the background
         let tm = app.state::<Arc<TranscriptionManager>>();
         let rm = app.state::<Arc<AudioRecordingManager>>();
+        #[cfg(target_os = "windows")]
+        crate::live_dictation::reset();
 
         // Load ASR model and VAD model in parallel
         let kickoff_started = Instant::now();
+        tm.stop_warmup();
         // An empty selection has nothing to load; the check below says so.
         let selected_model = get_settings(app).selected_model;
         let load_started = !selected_model.is_empty() && tm.initiate_model_load(true);
@@ -577,9 +580,19 @@ impl ShortcutAction for TranscribeAction {
             .as_ref()
             .map(|m| m.supports_streaming)
             .unwrap_or(false);
+        #[cfg(target_os = "windows")]
+        if settings.preview.live_dictation()
+            && settings.preview.pseudo(model_supports_streaming)
+            && crate::clipboard::supports_dictation_paste(settings.paste_method)
+            && !self.post_process
+            && !crate::transcription_hook::is_configured(app)
+        {
+            crate::live_dictation::watch_focus();
+            crate::live_dictation::begin(settings.preview.effective_tuning().pause_ms);
+        }
         let vad_policy = if !settings.vad_enabled {
             VadPolicy::Disabled
-        } else if model_supports_streaming {
+        } else if settings.preview.native(model_supports_streaming) {
             VadPolicy::Streaming
         } else {
             VadPolicy::Offline
@@ -588,11 +601,14 @@ impl ShortcutAction for TranscribeAction {
         // is unknown, so assume not: the worker decides again with the loaded
         // model, and a wrong guess costs only an idle worker.
         let expected_model = ModelTraits {
-            streaming: model_supports_streaming,
+            streaming: settings.preview.native(model_supports_streaming),
             long_form: false,
         };
-        if live_decode(expected_model, settings.long_form_chunking) != LiveDecode::None {
-            tm.start_stream();
+        if !settings.preview.enabled
+            && live_decode(expected_model, settings.long_form_chunking) != LiveDecode::None
+            || settings.preview.during_recording()
+        {
+            tm.start_stream(settings.preview);
         }
         let plan_elapsed = plan_started.elapsed();
 
@@ -601,7 +617,9 @@ impl ShortcutAction for TranscribeAction {
         // pill instead of an oversized transparent live window.
         let overlay_started = Instant::now();
         match settings.overlay_style {
-            OverlayStyle::Live if model_supports_streaming => utils::show_streaming_overlay(app),
+            OverlayStyle::Live if settings.preview.show_live(model_supports_streaming) => {
+                utils::show_streaming_overlay(app)
+            }
             OverlayStyle::Live | OverlayStyle::Minimal => show_recording_overlay(app),
             OverlayStyle::None => {} // show_overlay_state no-ops on None anyway
         }
@@ -698,6 +716,8 @@ impl ShortcutAction for TranscribeAction {
     }
 
     fn stop(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
+        #[cfg(target_os = "windows")]
+        let dictation = crate::live_dictation::stop();
         // Prevent a slow microphone from emitting a ready event or start chime
         // after the user has already requested stop.
         app.state::<Arc<AudioRecordingManager>>()
@@ -723,6 +743,7 @@ impl ShortcutAction for TranscribeAction {
         // Capture this before finalizing the stream so every later working state
         // targets the same overlay that was shown for this transcription.
         let use_streaming_overlay = should_use_streaming_overlay(style, tm.is_streaming());
+        tm.stop_preview();
         if use_streaming_overlay {
             tm.emit_stream_working(StreamWorkKind::Transcribing);
         } else {
@@ -913,8 +934,25 @@ impl ShortcutAction for TranscribeAction {
                                         // UI while this paste ran.
                                         let owns_ui =
                                             || RECORDING_SESSION.load(Ordering::SeqCst) == session;
+                                        #[cfg(target_os = "windows")]
+                                        let (result, manual_detail) = if let Some(dictation) = dictation {
+                                            let result = dictation.paste_final(&ah_clone, final_text);
+                                            dictation.complete();
+                                            match result {
+                                                Ok(()) => (Ok(utils::PasteOutcome::Pasted), None),
+                                                Err(remaining) => (
+                                                    Err("Live dictation result needs manual transfer".to_string()),
+                                                    Some(remaining),
+                                                ),
+                                            }
+                                        } else {
+                                            (utils::paste(final_text, ah_clone.clone()), None)
+                                        };
+                                        #[cfg(not(target_os = "windows"))]
+                                        let (result, manual_detail) =
+                                            (utils::paste(final_text, ah_clone.clone()), None);
                                         let (outcome, notice) =
-                                            match utils::paste(final_text, ah_clone.clone()) {
+                                            match result {
                                                 Ok(utils::PasteOutcome::Pasted) => {
                                                     debug!(
                                                         "Text pasted successfully in {:?}",
@@ -949,7 +987,7 @@ impl ShortcutAction for TranscribeAction {
                                                         Some(Notice::new(
                                                             NoticeCode::PasteFailed,
                                                             NoticeSource::Dictation,
-                                                        )),
+                                                        ).with_detail(manual_detail)),
                                                     )
                                                 }
                                             };

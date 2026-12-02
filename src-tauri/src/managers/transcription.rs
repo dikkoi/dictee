@@ -39,6 +39,7 @@ mod chunked;
 mod job;
 mod live;
 pub mod policy;
+mod preview;
 
 pub use job::ChunkControl;
 
@@ -67,6 +68,7 @@ pub struct ModelStateEvent {
 /// volatile suffix the model may still rewrite.
 #[derive(Clone, Debug, Serialize, Deserialize, Type, tauri_specta::Event)]
 pub struct StreamTextEvent {
+    pub session_id: Option<u32>,
     pub committed: String,
     pub tentative: String,
 }
@@ -105,14 +107,15 @@ pub struct StreamPhaseEvent {
 /// is processed before finalize runs.
 enum StreamCmd {
     Feed(Vec<f32>),
+    #[cfg(target_os = "windows")]
+    Pause(Arc<crate::live_dictation::Session>),
     /// Flush the live decode and reply with what it decoded, or `None` if
     /// there is no usable live result (caller should fall back to batch
     /// transcription). `Err(Cancelled)` if the finalize itself was cancelled.
-    /// `samples` is the whole recording's length, for a chunked decode that
-    /// checks it saw it all.
+    /// `audio` is the recording after VAD, including frames flushed at Stop.
     Finalize {
         reply: mpsc::Sender<StreamFinalizeReply>,
-        samples: usize,
+        audio: Arc<Vec<f32>>,
     },
     Cancel,
 }
@@ -139,6 +142,7 @@ struct Route {
     /// Set by `cancel_stream`, so the worker drops audio still queued ahead
     /// of the `Cancel` instead of decoding it.
     cancelled: Arc<AtomicBool>,
+    preview_stopped: Arc<AtomicBool>,
 }
 
 impl StreamRouter {
@@ -152,15 +156,17 @@ impl StreamRouter {
     /// Open a fresh command channel for a new streaming session, returning the
     /// receiver the worker should drain and its cancel flag. Caller must
     /// ensure no prior channel is still open.
-    fn open(&self) -> (mpsc::Receiver<StreamCmd>, Arc<AtomicBool>) {
+    fn open(&self) -> (mpsc::Receiver<StreamCmd>, Arc<AtomicBool>, Arc<AtomicBool>) {
         let (tx, rx) = mpsc::channel::<StreamCmd>();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let preview_stopped = Arc::new(AtomicBool::new(false));
         *self.route.lock().unwrap() = Some(Route {
             tx,
             cancelled: Arc::clone(&cancelled),
+            preview_stopped: Arc::clone(&preview_stopped),
         });
         self.open.store(true, Ordering::Relaxed);
-        (rx, cancelled)
+        (rx, cancelled, preview_stopped)
     }
 
     /// Take the route out (closing the channel to new feeds), so the caller
@@ -185,6 +191,13 @@ impl StreamRouter {
         }
         if let Some(route) = self.route.lock().unwrap().as_ref() {
             let _ = route.tx.send(StreamCmd::Feed(frame.to_vec()));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn pause(&self, session: Arc<crate::live_dictation::Session>) {
+        if let Some(route) = self.route.lock().unwrap().as_ref() {
+            let _ = route.tx.send(StreamCmd::Pause(session));
         }
     }
 
@@ -275,6 +288,7 @@ pub struct TranscriptionManager {
     /// True while a background job is queued or running. It holds the model,
     /// so one transcript is never written by two models.
     job_active: Arc<AtomicBool>,
+    warmup_pending: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     /// Handy's spoken-language detector, loaded in this process on first
     /// use and unloaded with the model.
     language_detector: Arc<LanguageDetector>,
@@ -298,6 +312,7 @@ impl TranscriptionManager {
             next_stream_worker_id: Arc::new(AtomicU64::new(1)),
             active_stream_worker: Arc::new(AtomicU64::new(0)),
             job_active: Arc::new(AtomicBool::new(false)),
+            warmup_pending: Arc::new(Mutex::new(None)),
             language_detector: Arc::new(LanguageDetector::default()),
         };
 
@@ -692,6 +707,97 @@ impl TranscriptionManager {
         Ok(())
     }
 
+    pub fn preload_for_preview(&self) {
+        let settings = get_settings(&self.app_handle);
+        if !cfg!(target_os = "windows")
+            || !settings.preview.enabled
+            || !settings.preview.preload
+            || settings.model_unload_timeout == ModelUnloadTimeout::Immediately
+            || self
+                .model_manager
+                .get_model_path(&settings.selected_model)
+                .is_err()
+        {
+            return;
+        }
+        let Some(loading) = self.try_start_loading() else {
+            return;
+        };
+        let manager = self.clone();
+        let stopped = manager.new_warmup();
+        thread::spawn(move || {
+            let _loading = loading;
+            if let Err(error) = manager.load_model(&settings.selected_model) {
+                debug!("Background model preload failed: {error}");
+            } else {
+                manager.warmup(stopped);
+            }
+        });
+    }
+
+    fn new_warmup(&self) -> Arc<AtomicBool> {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let mut pending = self.warmup_pending.lock().unwrap();
+        if let Some(old) = pending.replace(Arc::clone(&stopped)) {
+            old.store(true, Ordering::Release);
+        }
+        stopped
+    }
+
+    pub fn stop_warmup(&self) {
+        if let Some(stopped) = self.warmup_pending.lock().unwrap().take() {
+            stopped.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn warmup_after_selection(&self) {
+        let manager = self.clone();
+        let stopped = manager.new_warmup();
+        thread::spawn(move || manager.warmup(stopped));
+    }
+
+    fn warmup(&self, stopped: Arc<AtomicBool>) {
+        let settings = get_settings(&self.app_handle);
+        if !cfg!(target_os = "windows")
+            || !settings.preview.enabled
+            || !settings.preview.warmup
+            || settings.model_unload_timeout == ModelUnloadTimeout::Immediately
+            || self.router.is_open()
+            || self.job_active.load(Ordering::Acquire)
+            || self
+                .app_handle
+                .try_state::<Arc<AudioRecordingManager>>()
+                .is_some_and(|audio| audio.is_recording())
+        {
+            return;
+        }
+        let generation = self.engine.worker_generation();
+        let Some(info) = self.engine.loaded() else {
+            return;
+        };
+        let mark = self.engine.cancel_mark();
+        let started = Instant::now();
+        // Synthetic PCM warms the encoder without retaining any microphone input.
+        let pcm = (0..32_000)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                (t * 180.0 * std::f32::consts::TAU).sin() * 0.015
+            })
+            .collect();
+        match self
+            .engine
+            .try_preview(pcm, RunOptions::default(), mark, generation, stopped, true)
+        {
+            Ok(Some(_)) => debug!(
+                "Model warmup on {} finished in {} ms",
+                info.device,
+                started.elapsed().as_millis()
+            ),
+            Ok(None) => {}
+            Err(error) => debug!("Model warmup on {} failed: {error}", info.device),
+        }
+    }
+
     /// Starts loading the model in the background unless it's loaded or
     /// loading, and returns whether it did. Only a dictation sets
     /// `raise_notice`: file jobs and Settings report their own failures.
@@ -818,7 +924,7 @@ impl TranscriptionManager {
     /// worker idles until finalize/cancel and reports `None` so the caller
     /// falls back to batch transcription. Frames sent before the decode begins
     /// queue on the channel and are not lost.
-    pub fn start_stream(&self) {
+    pub fn start_stream(&self, preview: crate::settings::PreviewSettings) {
         if self.router.is_open() || self.active_stream_worker.load(Ordering::Acquire) != 0 {
             warn!("start_stream called while a stream worker is already active");
             return;
@@ -832,11 +938,18 @@ impl TranscriptionManager {
             warn!("start_stream lost a race with another stream worker");
             return;
         }
-        let (rx, cancelled) = self.router.open();
+        let (rx, cancelled, preview_stopped) = self.router.open();
+        if preview.enabled {
+            let _ = self
+                .app_handle
+                .emit("preview-session", Some(worker_id as u32));
+        }
         self.stream_active.store(false, Ordering::Release);
 
         let manager = self.clone();
-        thread::spawn(move || manager.run_stream_worker(rx, cancelled, worker_id));
+        thread::spawn(move || {
+            manager.run_stream_worker(rx, cancelled, worker_id, preview, preview_stopped)
+        });
     }
 
     fn run_stream_worker(
@@ -844,6 +957,8 @@ impl TranscriptionManager {
         rx: mpsc::Receiver<StreamCmd>,
         cancelled: Arc<AtomicBool>,
         worker_id: u64,
+        preview: crate::settings::PreviewSettings,
+        preview_stopped: Arc<AtomicBool>,
     ) {
         let _worker = StreamWorkerGuard {
             worker_id,
@@ -885,11 +1000,25 @@ impl TranscriptionManager {
             caps.supports_translate,
             caps.languages,
         );
-        let mode = live_decode(
-            ModelTraits::of(&info),
-            get_settings(&self.app_handle).long_form_chunking,
-        );
-        let Some(mut session) = LiveSession::begin(self, mode, &info, &model_id) else {
+        let mut traits = ModelTraits::of(&info);
+        let pseudo = preview.pseudo(traits.streaming);
+        traits.streaming = preview.native(traits.streaming);
+        let settings = get_settings(&self.app_handle);
+        let mode = if preview.enabled && !pseudo && !traits.streaming {
+            policy::LiveDecode::None
+        } else {
+            live_decode(traits, settings.long_form_chunking)
+        };
+        let Some(mut session) = LiveSession::begin(
+            self,
+            mode,
+            &info,
+            &model_id,
+            preview,
+            pseudo,
+            preview_stopped,
+            worker_id as u32,
+        ) else {
             // Nothing to decode live: the recording is transcribed in batch.
             self.router.clear();
             drain_until_finalize(rx);
@@ -897,8 +1026,26 @@ impl TranscriptionManager {
         };
         self.touch_activity();
 
-        while let Ok(cmd) = rx.recv() {
+        loop {
+            let cmd = match rx.try_recv() {
+                Ok(cmd) => cmd,
+                Err(mpsc::TryRecvError::Empty) => {
+                    session.tick();
+                    match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                        Ok(cmd) => cmd,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            };
             match cmd {
+                #[cfg(target_os = "windows")]
+                StreamCmd::Pause(dictation) => {
+                    if !cancelled.load(Ordering::Acquire) {
+                        session.pause(&dictation);
+                    }
+                }
                 StreamCmd::Feed(pcm) => {
                     // Audio queued ahead of a cancel is dropped, not decoded.
                     if cancelled.load(Ordering::Acquire) {
@@ -907,8 +1054,10 @@ impl TranscriptionManager {
                     self.touch_activity();
                     session.feed(pcm);
                 }
-                StreamCmd::Finalize { reply, samples } => {
-                    let _ = reply.send(session.finish(samples));
+                StreamCmd::Finalize { reply, audio } => {
+                    let outcome = session.finish(&audio);
+                    drop(audio);
+                    let _ = reply.send(outcome);
                     return;
                 }
                 // Dropping the session resets the worker's stream.
@@ -921,22 +1070,21 @@ impl TranscriptionManager {
     }
 
     /// Flush the live decode (a stream, or chunks decoded while recording)
-    /// and return what it produced. `recorded_samples` is the length of the
-    /// whole recording: a chunked decode that saw less reports no result.
+    /// and return what it produced.
     ///
     /// `Ok(None)` means no usable live result exists and the caller should
     /// fall back to batch transcription. `Err` means the transcription was
     /// cancelled. There is no timeout here: waiting behind a model load is a
     /// queue position, not a failure (#1841), and the engine bounds the
     /// finalize itself by the audio it still has to decode.
-    fn finalize_live(&self, recorded_samples: usize) -> Result<Option<RunOutcome>> {
+    fn finalize_live(&self, audio: &Arc<Vec<f32>>) -> Result<Option<RunOutcome>> {
         let Some(route) = self.router.take() else {
             return Ok(None);
         };
         let (reply_tx, reply_rx) = mpsc::channel();
         let finalize = StreamCmd::Finalize {
             reply: reply_tx,
-            samples: recorded_samples,
+            audio: Arc::clone(audio),
         };
         if route.tx.send(finalize).is_err() {
             return Ok(None);
@@ -950,9 +1098,20 @@ impl TranscriptionManager {
 
     /// Abandon any live decode without producing text (e.g. on cancel). A
     /// chunk already decoding finishes; audio queued behind it is dropped.
+    pub fn stop_preview(&self) {
+        if let Some(route) = self.router.route.lock().unwrap().as_ref() {
+            route.preview_stopped.store(true, Ordering::Release);
+            let _ = self.app_handle.emit("preview-session", Option::<u32>::None);
+        }
+    }
+
     pub fn cancel_stream(&self) {
+        #[cfg(target_os = "windows")]
+        crate::live_dictation::reset();
         if let Some(route) = self.router.take() {
             route.cancelled.store(true, Ordering::Release);
+            route.preview_stopped.store(true, Ordering::Release);
+            let _ = self.app_handle.emit("preview-session", Option::<u32>::None);
             let _ = route.tx.send(StreamCmd::Cancel);
         }
         self.stream_active.store(false, Ordering::Release);
@@ -985,7 +1144,9 @@ impl TranscriptionManager {
     /// batch run of the whole recording when there is no live result.
     pub fn transcribe_recording(&self, samples: Vec<f32>) -> Result<Transcription> {
         let started = Instant::now();
-        let live = self.finalize_live(samples.len())?;
+        let samples = Arc::new(samples);
+        let live = self.finalize_live(&samples)?;
+        let samples = Arc::try_unwrap(samples).unwrap_or_else(|samples| samples.to_vec());
         self.complete(started, samples, live)
     }
 
@@ -1017,7 +1178,13 @@ impl TranscriptionManager {
 
         let outcome = match live {
             Some(outcome) => outcome,
-            None => self.decode_batch(audio)?,
+            None => {
+                debug!(
+                    "Final transcription: path=batch input_ms={}",
+                    audio_len / 16
+                );
+                self.decode_batch(audio)?
+            }
         };
         let settings = get_settings(&self.app_handle);
         let language = outcome
@@ -1429,8 +1596,14 @@ fn agreed_language(transcripts: &[Transcript]) -> Option<String> {
         .filter(|first| detected.all(|language| language.as_ref() == Some(first)))
 }
 
-fn emit_stream_text(app_handle: &AppHandle, committed: &str, tentative: &str) {
+fn emit_stream_text(
+    app_handle: &AppHandle,
+    committed: &str,
+    tentative: &str,
+    session_id: Option<u32>,
+) {
     let _ = StreamTextEvent {
+        session_id,
         committed: committed.to_string(),
         tentative: tentative.to_string(),
     }
@@ -1829,6 +2002,8 @@ fn drain_until_finalize(rx: mpsc::Receiver<StreamCmd>) {
     while let Ok(cmd) = rx.recv() {
         match cmd {
             StreamCmd::Feed(_) => {}
+            #[cfg(target_os = "windows")]
+            StreamCmd::Pause(_) => {}
             StreamCmd::Finalize { reply, .. } => {
                 let _ = reply.send(Ok(None));
                 break;

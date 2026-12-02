@@ -181,6 +181,15 @@ type OnProgress = Box<dyn FnMut(StreamProgress) + Send>;
 enum Command {
     Load(LoadSpec, Reply<Result<LoadedInfo, EngineError>>),
     Unload(Reply<()>),
+    Preview {
+        pcm: Vec<f32>,
+        run: RunOptions,
+        mark: CancelMark,
+        generation: u64,
+        stopped: Arc<AtomicBool>,
+        warmup: bool,
+        reply: Reply<Result<Option<Transcript>, EngineError>>,
+    },
     Transcribe {
         pcm: Vec<f32>,
         run: RunOptions,
@@ -211,6 +220,8 @@ enum Command {
 /// State readable without going through the queue.
 #[derive(Default)]
 struct Shared {
+    accepting_preview: AtomicBool,
+    worker_generation: AtomicU64,
     /// Whether this host may use a GPU at all. When not, every worker is
     /// CPU-only, device probes included.
     gpu_allowed: bool,
@@ -350,6 +361,7 @@ impl EngineSupervisor {
             stream: None,
             unloads_done: 0,
             gpu_backend_error: false,
+            warmed: false,
         };
         thread::Builder::new()
             .name("transcribe-engine".into())
@@ -401,6 +413,36 @@ impl EngineSupervisor {
     /// The loaded model. A snapshot; never waits on the queue.
     pub fn loaded(&self) -> Option<LoadedInfo> {
         lock(&self.shared.loaded).clone()
+    }
+
+    pub fn worker_generation(&self) -> u64 {
+        self.shared.worker_generation.load(Ordering::Acquire)
+    }
+
+    pub fn try_preview(
+        &self,
+        pcm: Vec<f32>,
+        run: RunOptions,
+        mark: CancelMark,
+        generation: u64,
+        stopped: Arc<AtomicBool>,
+        warmup: bool,
+    ) -> Result<Option<Transcript>, EngineError> {
+        if stopped.load(Ordering::Acquire)
+            || !self.shared.accepting_preview.swap(false, Ordering::AcqRel)
+        {
+            return Ok(None);
+        }
+        self.ask(|reply| Command::Preview {
+            pcm,
+            run,
+            mark,
+            generation,
+            stopped,
+            warmup,
+            reply,
+        })
+        .unwrap_or_else(|| Err(engine_stopped()))
     }
 
     /// Transcribe 16 kHz mono PCM with the loaded model. A worker crash or
@@ -650,11 +692,24 @@ struct Owner {
     /// one-off driver reset that a fresh process doesn't see. A second one
     /// marks the GPU unavailable, like a crash.
     gpu_backend_error: bool,
+    warmed: bool,
 }
 
 impl Owner {
     fn run(mut self, queue: mpsc::Receiver<Command>) {
-        while let Ok(command) = queue.recv() {
+        let mut pending = None;
+        loop {
+            let command = if let Some(command) = pending.take() {
+                command
+            } else {
+                self.shared.accepting_preview.store(true, Ordering::Release);
+                let result = queue.recv();
+                self.shared
+                    .accepting_preview
+                    .store(false, Ordering::Release);
+                let Ok(command) = result else { break };
+                command
+            };
             match command {
                 Command::Load(spec, reply) => {
                     let _ = reply.send(self.load(spec));
@@ -663,6 +718,30 @@ impl Owner {
                     self.unload();
                     self.unloads_done += 1;
                     let _ = reply.send(());
+                }
+                Command::Preview {
+                    pcm,
+                    run,
+                    mark,
+                    generation,
+                    stopped,
+                    warmup,
+                    reply,
+                } => {
+                    pending = queue.try_recv().ok();
+                    let result = if pending.is_some()
+                        || stopped.load(Ordering::Acquire)
+                        || self.shared.cancelled_since(mark.0)
+                        || self.shared.worker_generation.load(Ordering::Acquire) != generation
+                        || self.stream.is_some()
+                        || self.worker.is_none()
+                        || (self.worker_on_gpu() && !warmup && !self.warmed)
+                    {
+                        Ok(None)
+                    } else {
+                        self.preview(&pcm, run, mark, warmup).map(Some)
+                    };
+                    let _ = reply.send(result);
                 }
                 Command::Transcribe {
                     pcm,
@@ -711,6 +790,8 @@ impl Owner {
     }
 
     fn unload(&mut self) {
+        self.shared.worker_generation.fetch_add(1, Ordering::AcqRel);
+        self.warmed = false;
         // The worker's exit ends any stream; no need to reset it first.
         self.stream = None;
         if let Some(worker) = self.worker.take() {
@@ -757,6 +838,8 @@ impl Owner {
     /// backends is lost on the way (backend init, device listing or the
     /// load), mark the GPU unavailable and retry once in a CPU-only worker.
     fn start(&mut self) -> Result<LoadedInfo, EngineError> {
+        self.shared.worker_generation.fetch_add(1, Ordering::AcqRel);
+        self.warmed = false;
         let spec = self.spec.clone().ok_or_else(not_loaded)?;
         let started = Instant::now();
         let wanted = self.effective_spec(&spec);
@@ -901,8 +984,40 @@ impl Owner {
 
     /// A run succeeded; a later backend error on the GPU is a new one.
     fn run_succeeded(&mut self) {
+        self.warmed = true;
         if self.worker_on_gpu() {
             self.gpu_backend_error = false;
+        }
+    }
+
+    fn preview(
+        &mut self,
+        pcm: &[f32],
+        options: RunOptions,
+        mark: CancelMark,
+        warmup: bool,
+    ) -> Result<Transcript, EngineError> {
+        let budget = if warmup {
+            Duration::from_secs(8)
+        } else {
+            self.deadlines().run(pcm.len()).min(Duration::from_secs(2))
+        };
+        match self.call_work(&Request::Run { options }, Some(pcm), budget, mark.0) {
+            Ok(Response::Transcript(transcript)) => {
+                self.run_succeeded();
+                Ok(transcript)
+            }
+            Ok(other) => Err(unexpected(&other).into()),
+            Err(failure) => {
+                if failure.worker_lost() {
+                    // A speculative task may lose its worker but must not
+                    // change the configured accelerator or retry in place.
+                    self.worker = None;
+                    self.shared.worker_generation.fetch_add(1, Ordering::AcqRel);
+                    self.warmed = false;
+                }
+                Err(failure.into())
+            }
         }
     }
 

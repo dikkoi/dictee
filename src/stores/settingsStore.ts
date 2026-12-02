@@ -344,6 +344,16 @@ export const useSettingsStore = create<SettingsStore>()(
       setUpdating(updateKey, true);
 
       try {
+        if (key === "preview") {
+          const result = await commands.changePreviewSetting(
+            value as NonNullable<Settings["preview"]>,
+          );
+          if (result.status === "error") throw new Error(result.error);
+          set((state) => ({
+            settings: state.settings ? { ...state.settings, [key]: value } : null,
+          }));
+          return;
+        }
         set((state) => ({
           settings: state.settings ? { ...state.settings, [key]: value } : null,
         }));
@@ -356,6 +366,7 @@ export const useSettingsStore = create<SettingsStore>()(
         }
       } catch (error) {
         console.error(`Failed to update setting ${String(key)}:`, error);
+        if (key === "preview") throw error;
         if (settings) {
           set({ settings: { ...settings, [key]: originalValue } });
         }

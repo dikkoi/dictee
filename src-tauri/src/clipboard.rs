@@ -60,6 +60,7 @@ fn write_text_to_clipboard(app_handle: &AppHandle, text: &str) -> Result<(), Str
         .map_err(|e| format!("Failed to write to clipboard: {}", e))
 }
 
+#[cfg(any(not(target_os = "windows"), test))]
 fn finish_clipboard_paste(
     paste_result: Result<(), String>,
     paste_delay_after_ms: u64,
@@ -71,6 +72,7 @@ fn finish_clipboard_paste(
 }
 
 /// Pastes text using the clipboard: saves current content, writes text, sends paste keystroke, restores clipboard.
+#[cfg(not(target_os = "windows"))]
 fn paste_via_clipboard(
     text: &str,
     app_handle: &AppHandle,
@@ -953,12 +955,36 @@ fn paste_as_configured(
             )?;
         }
         PasteMethod::CtrlV | PasteMethod::CtrlShiftV | PasteMethod::ShiftInsert => {
+            #[cfg(target_os = "windows")]
+            {
+                let app = app_handle.clone();
+                let auto_submit = settings.auto_submit;
+                let auto_submit_key = settings.auto_submit_key;
+                let clipboard_handling = settings.clipboard_handling;
+                let fixed_delays = (!settings.reliable_paste).then_some((
+                    Duration::from_millis(paste_delay_ms),
+                    Duration::from_millis(paste_delay_after_ms),
+                ));
+                return with_enigo(&app_handle, move |enigo| {
+                    crate::paste_tx::paste_windows(
+                        &text,
+                        &app,
+                        &paste_method,
+                        enigo,
+                        auto_submit,
+                        auto_submit_key,
+                        clipboard_handling,
+                        fixed_delays,
+                        None,
+                    )
+                });
+            }
             // Debug-gated receipt-sequenced paste (#502): restore the clipboard
             // after the target actually reads the transcript, not on a timer.
             // On success it fully handles the paste (including auto-submit and
             // clipboard handling) asynchronously; on failure fall through to
             // the legacy path untouched.
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(target_os = "macos")]
             if settings.reliable_paste {
                 // Runs entirely on the main thread, as it requires.
                 let (text, app) = (text.clone(), app_handle.clone());
@@ -985,6 +1011,7 @@ fn paste_as_configured(
                     }
                 }
             }
+            #[cfg(not(target_os = "windows"))]
             paste_via_clipboard(
                 &text,
                 &app_handle,
@@ -1019,6 +1046,75 @@ fn paste_as_configured(
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) enum DictationPaste {
+    Skipped,
+    Sent,
+    Uncertain,
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn supports_dictation_paste(method: PasteMethod) -> bool {
+    matches!(
+        method,
+        PasteMethod::CtrlV | PasteMethod::CtrlShiftV | PasteMethod::ShiftInsert
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn paste_dictation(
+    app_handle: &AppHandle,
+    mut text: String,
+    final_part: bool,
+    allowed: impl Fn() -> bool + Send + Sync + 'static,
+) -> DictationPaste {
+    let _lock = PASTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let settings = get_settings(app_handle);
+    if !supports_dictation_paste(settings.paste_method)
+        || !allowed()
+        || crate::utils::foreground_window_is_elevated()
+    {
+        return DictationPaste::Skipped;
+    }
+    if final_part && settings.append_trailing_space && !text.ends_with(char::is_whitespace) {
+        text.push(' ');
+    }
+    let app = app_handle.clone();
+    let result = with_enigo(app_handle, move |enigo| {
+        let mut attempted = false;
+        let result = crate::paste_tx::paste_windows(
+            &text,
+            &app,
+            &settings.paste_method,
+            enigo,
+            final_part && settings.auto_submit,
+            settings.auto_submit_key,
+            ClipboardHandling::DontModify,
+            Some((
+                Duration::from_millis(settings.paste_delay_ms),
+                Duration::from_millis(settings.paste_delay_after_ms),
+            )),
+            Some(crate::paste_tx::PasteGate {
+                allowed: &allowed,
+                attempted: &mut attempted,
+            }),
+        );
+        Ok((attempted, result))
+    });
+    match result {
+        Ok((true, Ok(()))) => DictationPaste::Sent,
+        Ok((true, Err(error))) => {
+            log::debug!("Live dictation paste delivery is uncertain: {error}");
+            DictationPaste::Uncertain
+        }
+        Ok((false, Err(error))) | Err(error) => {
+            log::debug!("Live dictation paste skipped: {error}");
+            DictationPaste::Skipped
+        }
+        Ok((false, Ok(()))) => DictationPaste::Skipped,
+    }
 }
 
 #[cfg(test)]

@@ -399,6 +399,14 @@ async changeVadEnabledSetting(enabled: boolean) : Promise<Result<null, string>> 
     else return { status: "error", error: e  as any };
 }
 },
+async changePreviewSetting(preview: PreviewSettings) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_preview_setting", { preview }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e as any };
+}
+},
 async changeLongFormChunkingSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_long_form_chunking_setting", { enabled }) };
@@ -1088,7 +1096,20 @@ transcriptionJob: "transcription-job"
  * object, so a partial store can never fail the whole load (#1619).
  * Field-level defaults below take precedence where present.
  */
+export type RecognitionMode = "auto" | "native_streaming" | "pseudo_streaming" | "standard";
+export type RecognitionOutput = "live_preview" | "live_dictation" | "background_recognition" | "standard";
+export type PreviewProfile = "fast" | "balanced" | "quality" | "adaptive" | "custom";
+export type PreviewTuning = {
+    first_ms: number; interval_ms: number; window_ms: number; max_window_ms: number;
+    overlap_ms: number; pause_ms: number; agreement: number; unstable_edge_ms: number;
+};
+export type PreviewSettings = {
+    enabled: boolean; recognition: RecognitionMode; output: RecognitionOutput;
+    profile: PreviewProfile; tuning: PreviewTuning; preload: boolean; warmup: boolean;
+    finalization: "full_quality" | "reuse_preview" | "adaptive";
+};
 export type AppSettings = { 
+preview?: PreviewSettings;
 /**
  * Internal settings schema marker for one-time migrations. Fresh installs
  * start at the current version; existing stores missing this key are
@@ -1494,7 +1515,7 @@ kind?: StreamWorkKind | null }
  * `committed` is the append-only, flicker-free prefix; `tentative` is the
  * volatile suffix the model may still rewrite.
  */
-export type StreamTextEvent = { committed: string; tentative: string }
+export type StreamTextEvent = { session_id: number | null; committed: string; tentative: string }
 /**
  * Semantic kind of "working" phase, used to localize the spinner label.
  */

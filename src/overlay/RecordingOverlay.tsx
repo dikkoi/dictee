@@ -64,9 +64,11 @@ const RecordingOverlay: React.FC = () => {
   const [loadNoticeShown, setLoadNoticeShown] = useState(false);
   const [levels, setLevels] = useState<number[]>(Array(WAVE_BARS).fill(0));
   const [streamText, setStreamText] = useState<StreamTextEvent>({
+    session_id: null,
     committed: "",
     tentative: "",
   });
+  const previewSession = useRef<number | null>(null);
   const [phase, setPhase] = useState<StreamPhase>("listening");
   const [workKind, setWorkKind] = useState<StreamWorkKind>("transcribing");
   const [elapsed, setElapsed] = useState(0);
@@ -110,7 +112,7 @@ const RecordingOverlay: React.FC = () => {
           setCaptureReady(false);
           smoothedLevelsRef.current = Array(16).fill(0);
           setLevels(Array(WAVE_BARS).fill(0));
-          setStreamText({ committed: "", tentative: "" });
+          setStreamText({ session_id: null, committed: "", tentative: "" });
         }
 
         await syncLanguageFromSettings();
@@ -145,7 +147,7 @@ const RecordingOverlay: React.FC = () => {
         clearTimeout(fadeTimerRef.current);
         fadeTimerRef.current = setTimeout(() => {
           setNotice(null);
-          setStreamText({ committed: "", tentative: "" });
+          setStreamText({ session_id: null, committed: "", tentative: "" });
         }, OVERLAY_FADE_MS);
       });
 
@@ -166,8 +168,19 @@ const RecordingOverlay: React.FC = () => {
         setLevels(smoothed.slice(0, WAVE_BARS));
       });
 
+      const unlistenPreviewSession = await listen<number | null>(
+        "preview-session",
+        ({ payload }) => {
+          previewSession.current = payload;
+        },
+      );
       const unlistenStream = await events.streamTextEvent.listen((event) => {
-        setStreamText(event.payload);
+        if (
+          event.payload.session_id == null ||
+          event.payload.session_id === previewSession.current
+        ) {
+          setStreamText(event.payload);
+        }
       });
 
       const unlistenPhase = await events.streamPhaseEvent.listen((event) => {
@@ -210,6 +223,7 @@ const RecordingOverlay: React.FC = () => {
         unlistenReady();
         unlistenLevel();
         unlistenStream();
+        unlistenPreviewSession();
         unlistenPhase();
         unlistenModel();
         clearTimeout(modelLoadTimerRef.current);

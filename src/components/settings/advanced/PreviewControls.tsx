@@ -1,0 +1,326 @@
+import { useState, type FormEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { platform } from "@tauri-apps/plugin-os";
+import type { PreviewSettings, PreviewTuning } from "../../../bindings";
+import { useSettings } from "../../../hooks/useSettings";
+
+const defaultTuning: PreviewTuning = {
+  first_ms: 2000,
+  interval_ms: 1000,
+  window_ms: 6000,
+  max_window_ms: 8000,
+  overlap_ms: 1000,
+  pause_ms: 1000,
+  agreement: 2,
+  unstable_edge_ms: 500,
+};
+
+const defaults: PreviewSettings = {
+  enabled: false,
+  recognition: "auto",
+  output: "live_preview",
+  profile: "balanced",
+  finalization: "full_quality",
+  tuning: defaultTuning,
+  preload: false,
+  warmup: false,
+};
+
+const numbers: [keyof PreviewTuning, string, number, number, number][] = [
+  ["first_ms", "Audio before first pass (ms)", 500, 4000, 50],
+  ["interval_ms", "Update interval (ms)", 250, 2500, 50],
+  ["window_ms", "Window (ms)", 3000, 20000, 50],
+  ["max_window_ms", "Maximum window (ms)", 6000, 30000, 50],
+  ["overlap_ms", "Overlap (ms)", 250, 3000, 50],
+  ["pause_ms", "Pause before paste (ms)", 300, 2500, 50],
+  ["agreement", "Passes to confirm text", 1, 4, 1],
+  ["unstable_edge_ms", "Unconfirmed edge (ms)", 250, 2000, 50],
+];
+
+export function PreviewControls() {
+  const { getSetting, updateSetting } = useSettings();
+  const saved = getSetting("preview") ?? defaults;
+  const [result, setResult] = useState<"saved" | "failed" | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  return (
+    <PreviewForm
+      key={JSON.stringify(saved)}
+      saved={saved}
+      save={async (draft) => {
+        setResult(null);
+        try {
+          await updateSetting("preview", draft);
+          setResult("saved");
+        } catch {
+          setResult("failed");
+        }
+      }}
+      result={result}
+      clearResult={() => setResult(null)}
+      advancedOpen={advancedOpen}
+      setAdvancedOpen={setAdvancedOpen}
+    />
+  );
+}
+
+function PreviewForm({
+  saved,
+  save,
+  result,
+  clearResult,
+  advancedOpen,
+  setAdvancedOpen,
+}: {
+  saved: PreviewSettings;
+  save: (draft: PreviewSettings) => Promise<void>;
+  result: "saved" | "failed" | null;
+  clearResult: () => void;
+  advancedOpen: boolean;
+  setAdvancedOpen: (open: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState(saved);
+  const [saving, setSaving] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const label = (key: string, value: string) =>
+    t(`settings.preview.${key}`, { defaultValue: value });
+  const field = "border border-current/20 rounded px-2 py-1 max-w-full";
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const v = draft.tuning;
+    if (
+      v.window_ms > v.max_window_ms ||
+      v.overlap_ms + v.unstable_edge_ms >= v.window_ms
+    ) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    setSaving(true);
+    try {
+      await save(draft);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="px-4 py-3" onSubmit={submit} onChange={clearResult}>
+      <fieldset className="space-y-3" disabled={saving}>
+        <div className="font-medium">{label("title", "Live recognition")}</div>
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={draft.enabled}
+            onChange={(event) =>
+              setDraft({ ...draft, enabled: event.target.checked })
+            }
+          />
+          {label("enabled", "Enable experimental recognition modes")}
+        </label>
+        {draft.enabled && (
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="grid gap-1">
+              {label("recognition", "Recognition")}
+              <select
+                className={field}
+                value={draft.recognition}
+                onChange={(event) =>
+                  setDraft({
+                    ...draft,
+                    recognition: event.target
+                      .value as PreviewSettings["recognition"],
+                  })
+                }
+              >
+                <option value="auto">{label("auto", "Auto")}</option>
+                <option value="native_streaming">
+                  {label("native_streaming", "Native Streaming")}
+                </option>
+                <option value="pseudo_streaming">
+                  {label("pseudo_streaming", "Pseudo-streaming")}
+                </option>
+                <option value="standard">
+                  {label("standard", "Standard")}
+                </option>
+              </select>
+            </label>
+            <label className="grid gap-1">
+              {label("output", "Output")}
+              <select
+                className={field}
+                value={draft.output}
+                onChange={(event) =>
+                  setDraft({
+                    ...draft,
+                    output: event.target.value as PreviewSettings["output"],
+                  })
+                }
+              >
+                <option value="live_preview">
+                  {label("live_preview", "Live Preview")}
+                </option>
+                {platform() === "windows" && (
+                  <option value="live_dictation">
+                    {label(
+                      "live_dictation",
+                      "Live Dictation (paste on pauses)",
+                    )}
+                  </option>
+                )}
+                <option value="background_recognition">
+                  {label("background_recognition", "Background Recognition")}
+                </option>
+                <option value="standard">
+                  {label("standard", "Standard")}
+                </option>
+              </select>
+            </label>
+            <label className="grid gap-1">
+              {label("profile", "Performance profile")}
+              <select
+                className={field}
+                value={draft.profile}
+                onChange={(event) =>
+                  setDraft({
+                    ...draft,
+                    profile: event.target.value as PreviewSettings["profile"],
+                  })
+                }
+              >
+                {(
+                  ["Fast", "Balanced", "Quality", "Adaptive", "Custom"] as const
+                ).map((name) => (
+                  <option key={name} value={name.toLowerCase()}>
+                    {label(name.toLowerCase(), name)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+        {draft.enabled && (
+          <details
+            className="space-y-3"
+            open={advancedOpen}
+            onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+          >
+            <summary>{label("advanced", "Advanced preview settings")}</summary>
+            <label className="grid gap-1">
+              {label("finalization", "Final recognition")}
+              <select
+                className={field}
+                value={draft.finalization}
+                onChange={(event) =>
+                  setDraft({
+                    ...draft,
+                    finalization: event.target
+                      .value as PreviewSettings["finalization"],
+                  })
+                }
+              >
+                <option value="full_quality">
+                  {label("full_quality", "Full Quality")}
+                </option>
+                <option value="reuse_preview">
+                  {label("reuse_preview", "Reuse Preview")}
+                </option>
+                <option value="adaptive">
+                  {label("adaptive", "Adaptive")}
+                </option>
+              </select>
+            </label>
+            {draft.profile === "custom" && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {numbers.map(([key, text, min, max, step]) => (
+                  <label key={key} className="grid gap-1">
+                    {label(key, text)}
+                    <input
+                      className={field}
+                      type="number"
+                      min={min}
+                      max={max}
+                      step={step}
+                      required
+                      value={
+                        Number.isNaN(draft.tuning[key]) ? "" : draft.tuning[key]
+                      }
+                      onChange={(event) =>
+                        setDraft({
+                          ...draft,
+                          tuning: {
+                            ...draft.tuning,
+                            [key]: event.target.valueAsNumber,
+                          },
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={draft.preload}
+                onChange={(event) =>
+                  setDraft({ ...draft, preload: event.target.checked })
+                }
+              />
+              {label("preload", "Load selected model on startup")}
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={draft.warmup}
+                onChange={(event) =>
+                  setDraft({ ...draft, warmup: event.target.checked })
+                }
+              />
+              {label("warmup", "Warm up the model after loading")}
+            </label>
+            <button
+              className={field}
+              type="button"
+              onClick={() => {
+                clearResult();
+                setDraft({
+                  ...draft,
+                  profile: "balanced",
+                  tuning: defaultTuning,
+                });
+                setInvalid(false);
+              }}
+            >
+              {label("reset", "Reset preview tuning")}
+            </button>
+          </details>
+        )}
+        {invalid && (
+          <p role="alert">
+            {label(
+              "invalid",
+              "Check the maximum window, overlap and unconfirmed edge.",
+            )}
+          </p>
+        )}
+        <button
+          className={`${field} disabled:opacity-50`}
+          type="submit"
+          disabled={saving || JSON.stringify(saved) === JSON.stringify(draft)}
+        >
+          {saving ? t("common.loading") : label("apply", "Apply")}
+        </button>
+        {result === "saved" && (
+          <p role="status">{label("saved", "Settings applied.")}</p>
+        )}
+        {result === "failed" && (
+          <p role="alert">
+            {label("save_failed", "Could not apply settings. Try again.")}
+          </p>
+        )}
+      </fieldset>
+    </form>
+  );
+}
