@@ -45,7 +45,7 @@ mod windows;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(target_os = "windows")]
-pub(crate) use windows::{run as paste_windows, PasteGate};
+pub(crate) use windows::run as paste_windows;
 
 /// How long after the *last* observed read the transcript stays on the
 /// clipboard before restoring. Covers applications that read the clipboard

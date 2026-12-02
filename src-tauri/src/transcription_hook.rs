@@ -13,12 +13,6 @@ use tokio::process::Command;
 /// Hung hooks are killed so they can't leave the pipeline stuck in "transcribing".
 const HOOK_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[cfg(target_os = "windows")]
-pub(crate) fn is_configured(app: &AppHandle) -> bool {
-    crate::portable::app_data_dir(app)
-        .is_ok_and(|dir| dir.join("hooks").join("transcription").is_file())
-}
-
 /// Returns the hook's output, or `text` unchanged if there's no hook or it
 /// fails. Dropping the future kills the hook, so callers can cancel it.
 pub async fn apply(app: &AppHandle, text: String) -> String {

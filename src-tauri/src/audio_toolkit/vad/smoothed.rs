@@ -127,10 +127,6 @@ impl VoiceActivityDetector for SmoothedVad {
         self.hangover_frames = frames;
     }
 
-    fn last_frame_voice(&self) -> Option<bool> {
-        self.frame_buffer.back().map(|frame| frame.voiced)
-    }
-
     /// Trailing run of withheld frames plus smoothing state. Interior
     /// withheld frames (before already-emitted speech) are not counted.
     fn tail_report(&self) -> Option<VadTailReport> {

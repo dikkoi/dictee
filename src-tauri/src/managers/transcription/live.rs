@@ -127,13 +127,6 @@ impl<'a> LiveSession<'a> {
         }
     }
 
-    #[cfg(target_os = "windows")]
-    pub(super) fn pause(&mut self, dictation: &Arc<crate::live_dictation::Session>) {
-        if let Some(preview) = &mut self.preview {
-            preview.paste_pause(dictation);
-        }
-    }
-
     /// The live result; `None` to transcribe the recording in batch instead.
     pub(super) fn finish(self, audio: &[f32]) -> StreamFinalizeReply {
         if let Some(preview) = self.preview {

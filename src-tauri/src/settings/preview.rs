@@ -15,8 +15,8 @@ pub enum RecognitionMode {
 #[serde(rename_all = "snake_case")]
 pub enum RecognitionOutput {
     #[default]
+    #[serde(alias = "live_dictation")]
     LivePreview,
-    LiveDictation,
     BackgroundRecognition,
     Standard,
 }
@@ -49,7 +49,6 @@ pub struct PreviewTuning {
     pub window_ms: u32,
     pub max_window_ms: u32,
     pub overlap_ms: u32,
-    pub pause_ms: u32,
     pub agreement: u32,
     pub unstable_edge_ms: u32,
 }
@@ -62,7 +61,6 @@ impl Default for PreviewTuning {
             window_ms: 6000,
             max_window_ms: 8000,
             overlap_ms: 1000,
-            pause_ms: 1000,
             agreement: 2,
             unstable_edge_ms: 500,
         }
@@ -76,7 +74,6 @@ impl PreviewTuning {
             || !(3000..=20000).contains(&self.window_ms)
             || !(6000..=30000).contains(&self.max_window_ms)
             || !(250..=3000).contains(&self.overlap_ms)
-            || !(300..=2500).contains(&self.pause_ms)
             || !(1..=4).contains(&self.agreement)
             || !(250..=2000).contains(&self.unstable_edge_ms)
             || self.window_ms > self.max_window_ms
@@ -102,11 +99,6 @@ pub struct PreviewSettings {
 }
 
 impl PreviewSettings {
-    #[cfg(target_os = "windows")]
-    pub fn live_dictation(self) -> bool {
-        self.during_recording() && self.output == RecognitionOutput::LiveDictation
-    }
-
     pub fn during_recording(self) -> bool {
         self.enabled
             && self.recognition != RecognitionMode::Standard
@@ -164,7 +156,7 @@ impl PreviewSettings {
 
 impl RecognitionOutput {
     pub fn shows_preview(self) -> bool {
-        matches!(self, Self::LivePreview | Self::LiveDictation)
+        self == Self::LivePreview
     }
 }
 

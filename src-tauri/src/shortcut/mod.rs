@@ -1423,10 +1423,6 @@ pub fn change_preview_setting(
     preview: settings::PreviewSettings,
 ) -> Result<(), String> {
     preview.tuning.validate()?;
-    #[cfg(target_os = "windows")]
-    if preview.live_dictation() {
-        crate::live_dictation::watch_focus();
-    }
     let mut current = settings::get_settings(&app);
     current.preview = preview;
     settings::write_settings(&app, current);

@@ -1097,11 +1097,11 @@ transcriptionJob: "transcription-job"
  * Field-level defaults below take precedence where present.
  */
 export type RecognitionMode = "auto" | "native_streaming" | "pseudo_streaming" | "standard";
-export type RecognitionOutput = "live_preview" | "live_dictation" | "background_recognition" | "standard";
+export type RecognitionOutput = "live_preview" | "background_recognition" | "standard";
 export type PreviewProfile = "fast" | "balanced" | "quality" | "adaptive" | "custom";
 export type PreviewTuning = {
     first_ms: number; interval_ms: number; window_ms: number; max_window_ms: number;
-    overlap_ms: number; pause_ms: number; agreement: number; unstable_edge_ms: number;
+    overlap_ms: number; agreement: number; unstable_edge_ms: number;
 };
 export type PreviewSettings = {
     enabled: boolean; recognition: RecognitionMode; output: RecognitionOutput;

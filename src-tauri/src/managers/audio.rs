@@ -1074,14 +1074,6 @@ impl AudioRecordingManager {
                 Arc::clone(&self.on_audio),
                 ready_tx,
             );
-            #[cfg(target_os = "windows")]
-            let sink = match crate::live_dictation::active() {
-                Some(session) => {
-                    let router = Arc::clone(&self.stream_router);
-                    sink.with_pauses(session.pause_ms, move || router.pause(Arc::clone(&session)))
-                }
-                None => sink,
-            };
 
             let recorder = self.recorder.lock().unwrap();
             let Some(microphone) = recorder.as_ref() else {

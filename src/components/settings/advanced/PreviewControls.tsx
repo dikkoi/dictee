@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { platform } from "@tauri-apps/plugin-os";
 import type { PreviewSettings, PreviewTuning } from "../../../bindings";
 import { useSettings } from "../../../hooks/useSettings";
 
@@ -10,7 +9,6 @@ const defaultTuning: PreviewTuning = {
   window_ms: 6000,
   max_window_ms: 8000,
   overlap_ms: 1000,
-  pause_ms: 1000,
   agreement: 2,
   unstable_edge_ms: 500,
 };
@@ -32,7 +30,6 @@ const numbers: [keyof PreviewTuning, string, number, number, number][] = [
   ["window_ms", "Window (ms)", 3000, 20000, 50],
   ["max_window_ms", "Maximum window (ms)", 6000, 30000, 50],
   ["overlap_ms", "Overlap (ms)", 250, 3000, 50],
-  ["pause_ms", "Pause before paste (ms)", 300, 2500, 50],
   ["agreement", "Passes to confirm text", 1, 4, 1],
   ["unstable_edge_ms", "Unconfirmed edge (ms)", 250, 2000, 50],
 ];
@@ -161,14 +158,6 @@ function PreviewForm({
                 <option value="live_preview">
                   {label("live_preview", "Live Preview")}
                 </option>
-                {platform() === "windows" && (
-                  <option value="live_dictation">
-                    {label(
-                      "live_dictation",
-                      "Live Dictation (paste on pauses)",
-                    )}
-                  </option>
-                )}
                 <option value="background_recognition">
                   {label("background_recognition", "Background Recognition")}
                 </option>

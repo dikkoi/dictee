@@ -521,8 +521,6 @@ impl ShortcutAction for TranscribeAction {
         // Load model in the background
         let tm = app.state::<Arc<TranscriptionManager>>();
         let rm = app.state::<Arc<AudioRecordingManager>>();
-        #[cfg(target_os = "windows")]
-        crate::live_dictation::reset();
 
         // Load ASR model and VAD model in parallel
         let kickoff_started = Instant::now();
@@ -580,16 +578,6 @@ impl ShortcutAction for TranscribeAction {
             .as_ref()
             .map(|m| m.supports_streaming)
             .unwrap_or(false);
-        #[cfg(target_os = "windows")]
-        if settings.preview.live_dictation()
-            && settings.preview.pseudo(model_supports_streaming)
-            && crate::clipboard::supports_dictation_paste(settings.paste_method)
-            && !self.post_process
-            && !crate::transcription_hook::is_configured(app)
-        {
-            crate::live_dictation::watch_focus();
-            crate::live_dictation::begin(settings.preview.effective_tuning().pause_ms);
-        }
         let vad_policy = if !settings.vad_enabled {
             VadPolicy::Disabled
         } else if settings.preview.native(model_supports_streaming) {
@@ -716,8 +704,6 @@ impl ShortcutAction for TranscribeAction {
     }
 
     fn stop(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
-        #[cfg(target_os = "windows")]
-        let dictation = crate::live_dictation::stop();
         // Prevent a slow microphone from emitting a ready event or start chime
         // after the user has already requested stop.
         app.state::<Arc<AudioRecordingManager>>()
@@ -934,23 +920,7 @@ impl ShortcutAction for TranscribeAction {
                                         // UI while this paste ran.
                                         let owns_ui =
                                             || RECORDING_SESSION.load(Ordering::SeqCst) == session;
-                                        #[cfg(target_os = "windows")]
-                                        let (result, manual_detail) = if let Some(dictation) = dictation {
-                                            let result = dictation.paste_final(&ah_clone, final_text);
-                                            dictation.complete();
-                                            match result {
-                                                Ok(()) => (Ok(utils::PasteOutcome::Pasted), None),
-                                                Err(remaining) => (
-                                                    Err("Live dictation result needs manual transfer".to_string()),
-                                                    Some(remaining),
-                                                ),
-                                            }
-                                        } else {
-                                            (utils::paste(final_text, ah_clone.clone()), None)
-                                        };
-                                        #[cfg(not(target_os = "windows"))]
-                                        let (result, manual_detail) =
-                                            (utils::paste(final_text, ah_clone.clone()), None);
+                                        let result = utils::paste(final_text, ah_clone.clone());
                                         let (outcome, notice) =
                                             match result {
                                                 Ok(utils::PasteOutcome::Pasted) => {
@@ -987,7 +957,7 @@ impl ShortcutAction for TranscribeAction {
                                                         Some(Notice::new(
                                                             NoticeCode::PasteFailed,
                                                             NoticeSource::Dictation,
-                                                        ).with_detail(manual_detail)),
+                                                        )),
                                                     )
                                                 }
                                             };

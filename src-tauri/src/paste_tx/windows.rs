@@ -598,11 +598,6 @@ fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), String>>) {
     }
 }
 
-pub(crate) struct PasteGate<'a> {
-    pub allowed: &'a (dyn Fn() -> bool + Send + Sync),
-    pub attempted: &'a mut bool,
-}
-
 pub(crate) fn run(
     text: &str,
     app_handle: &tauri::AppHandle,
@@ -612,11 +607,7 @@ pub(crate) fn run(
     auto_submit_key: AutoSubmitKey,
     clipboard_handling: ClipboardHandling,
     fixed_delays: Option<(Duration, Duration)>,
-    mut gate: Option<PasteGate<'_>>,
 ) -> Result<(), String> {
-    if gate.as_ref().is_some_and(|gate| !(gate.allowed)()) {
-        return Err("Dictation paste target is no longer active".into());
-    }
     let (finished_tx, finished_rx) = std::sync::mpsc::channel();
     let shared = Arc::new(WinTxShared {
         state: Mutex::new(TxState::new()),
@@ -652,12 +643,7 @@ pub(crate) fn run(
     shared.state.lock().unwrap().injected_at = Some(Instant::now());
     let current_owner = unsafe { GetClipboardOwner() };
     let expected_owner = shared.owner.load(Ordering::Acquire);
-    let result = if gate.as_ref().is_some_and(|gate| !(gate.allowed)()) {
-        Err("Dictation paste target changed before sending keys".into())
-    } else if current_owner.is_ok_and(|owner| owner.0 as usize == expected_owner) {
-        if let Some(gate) = &mut gate {
-            *gate.attempted = true;
-        }
+    let result = if current_owner.is_ok_and(|owner| owner.0 as usize == expected_owner) {
         send_chord(enigo, paste_method)
     } else {
         Err("Clipboard changed before the paste shortcut was sent".into())
@@ -683,10 +669,8 @@ pub(crate) fn run(
         restored?;
         if auto_submit {
             thread::sleep(Duration::from_millis(50));
-            if gate.as_ref().is_none_or(|gate| (gate.allowed)()) {
-                if let Err(e) = send_return_key(enigo, auto_submit_key) {
-                    warn!("Paste succeeded, but auto-submit failed: {e}");
-                }
+            if let Err(e) = send_return_key(enigo, auto_submit_key) {
+                warn!("Paste succeeded, but auto-submit failed: {e}");
             }
         }
         return Ok(());

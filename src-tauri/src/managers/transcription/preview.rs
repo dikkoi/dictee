@@ -193,26 +193,6 @@ impl<'a> Preview<'a> {
         );
     }
 
-    #[cfg(target_os = "windows")]
-    pub(super) fn paste_pause(&mut self, dictation: &Arc<crate::live_dictation::Session>) {
-        if !dictation.may_paste_pause() || self.stopped.load(Ordering::Acquire) {
-            return;
-        }
-        self.tick();
-        if !self.gap && !self.stopped.load(Ordering::Acquire) {
-            let settings = crate::settings::get_settings(&self.tm.app_handle);
-            let language = self.setup.output_language(&settings, None);
-            let committed = super::post_process_transcription_text(
-                self.committed.clone(),
-                &settings,
-                self.setup.custom_words_prompted(),
-                &language,
-                &self.setup.languages,
-            );
-            dictation.paste_pause(&self.tm.app_handle, self.anchor, &committed);
-        }
-    }
-
     pub(super) fn finish(mut self, audio: &[f32], model_id: &str) -> StreamFinalizeReply {
         let fallback = |reason| {
             log::debug!("Preview finalization: policy={:?} reuse=skipped reason={reason} confirmed_ms={} total_ms={}",

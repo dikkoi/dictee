@@ -975,7 +975,6 @@ fn paste_as_configured(
                         auto_submit_key,
                         clipboard_handling,
                         fixed_delays,
-                        None,
                     )
                 });
             }
@@ -1046,75 +1045,6 @@ fn paste_as_configured(
     }
 
     Ok(())
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) enum DictationPaste {
-    Skipped,
-    Sent,
-    Uncertain,
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn supports_dictation_paste(method: PasteMethod) -> bool {
-    matches!(
-        method,
-        PasteMethod::CtrlV | PasteMethod::CtrlShiftV | PasteMethod::ShiftInsert
-    )
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn paste_dictation(
-    app_handle: &AppHandle,
-    mut text: String,
-    final_part: bool,
-    allowed: impl Fn() -> bool + Send + Sync + 'static,
-) -> DictationPaste {
-    let _lock = PASTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let settings = get_settings(app_handle);
-    if !supports_dictation_paste(settings.paste_method)
-        || !allowed()
-        || crate::utils::foreground_window_is_elevated()
-    {
-        return DictationPaste::Skipped;
-    }
-    if final_part && settings.append_trailing_space && !text.ends_with(char::is_whitespace) {
-        text.push(' ');
-    }
-    let app = app_handle.clone();
-    let result = with_enigo(app_handle, move |enigo| {
-        let mut attempted = false;
-        let result = crate::paste_tx::paste_windows(
-            &text,
-            &app,
-            &settings.paste_method,
-            enigo,
-            final_part && settings.auto_submit,
-            settings.auto_submit_key,
-            ClipboardHandling::DontModify,
-            Some((
-                Duration::from_millis(settings.paste_delay_ms),
-                Duration::from_millis(settings.paste_delay_after_ms),
-            )),
-            Some(crate::paste_tx::PasteGate {
-                allowed: &allowed,
-                attempted: &mut attempted,
-            }),
-        );
-        Ok((attempted, result))
-    });
-    match result {
-        Ok((true, Ok(()))) => DictationPaste::Sent,
-        Ok((true, Err(error))) => {
-            log::debug!("Live dictation paste delivery is uncertain: {error}");
-            DictationPaste::Uncertain
-        }
-        Ok((false, Err(error))) | Err(error) => {
-            log::debug!("Live dictation paste skipped: {error}");
-            DictationPaste::Skipped
-        }
-        Ok((false, Ok(()))) => DictationPaste::Skipped,
-    }
 }
 
 #[cfg(test)]

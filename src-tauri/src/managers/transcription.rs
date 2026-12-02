@@ -107,8 +107,6 @@ pub struct StreamPhaseEvent {
 /// is processed before finalize runs.
 enum StreamCmd {
     Feed(Vec<f32>),
-    #[cfg(target_os = "windows")]
-    Pause(Arc<crate::live_dictation::Session>),
     /// Flush the live decode and reply with what it decoded, or `None` if
     /// there is no usable live result (caller should fall back to batch
     /// transcription). `Err(Cancelled)` if the finalize itself was cancelled.
@@ -191,13 +189,6 @@ impl StreamRouter {
         }
         if let Some(route) = self.route.lock().unwrap().as_ref() {
             let _ = route.tx.send(StreamCmd::Feed(frame.to_vec()));
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    pub fn pause(&self, session: Arc<crate::live_dictation::Session>) {
-        if let Some(route) = self.route.lock().unwrap().as_ref() {
-            let _ = route.tx.send(StreamCmd::Pause(session));
         }
     }
 
@@ -1040,12 +1031,6 @@ impl TranscriptionManager {
                 Err(mpsc::TryRecvError::Disconnected) => break,
             };
             match cmd {
-                #[cfg(target_os = "windows")]
-                StreamCmd::Pause(dictation) => {
-                    if !cancelled.load(Ordering::Acquire) {
-                        session.pause(&dictation);
-                    }
-                }
                 StreamCmd::Feed(pcm) => {
                     // Audio queued ahead of a cancel is dropped, not decoded.
                     if cancelled.load(Ordering::Acquire) {
@@ -1106,8 +1091,6 @@ impl TranscriptionManager {
     }
 
     pub fn cancel_stream(&self) {
-        #[cfg(target_os = "windows")]
-        crate::live_dictation::reset();
         if let Some(route) = self.router.take() {
             route.cancelled.store(true, Ordering::Release);
             route.preview_stopped.store(true, Ordering::Release);
@@ -2002,8 +1985,6 @@ fn drain_until_finalize(rx: mpsc::Receiver<StreamCmd>) {
     while let Ok(cmd) = rx.recv() {
         match cmd {
             StreamCmd::Feed(_) => {}
-            #[cfg(target_os = "windows")]
-            StreamCmd::Pause(_) => {}
             StreamCmd::Finalize { reply, .. } => {
                 let _ = reply.send(Ok(None));
                 break;

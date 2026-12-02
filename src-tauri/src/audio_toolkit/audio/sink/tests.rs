@@ -128,45 +128,6 @@ fn a_recording_of_only_zeros_is_silent_input() {
     assert!(h.sink.finish().input_silent);
 }
 
-#[cfg(target_os = "windows")]
-#[test]
-fn pauses_fire_once_after_speech_without_changing_recorded_audio() {
-    for policy in [VadPolicy::Offline, VadPolicy::Disabled] {
-        let h = harness(policy);
-        let calls = Arc::new(Mutex::new(0));
-        let observed = Arc::clone(&calls);
-        let mut sink = h
-            .sink
-            .with_pauses(1, move || *observed.lock().unwrap() += 1);
-        // Four 4-sample chunks are exactly one millisecond at 16 kHz.
-        let noise = [0.0; FRAME];
-        let voice = [0.5; FRAME];
-        for _ in 0..4 {
-            sink.process_chunk(chunk(&noise, FRAME));
-        }
-        assert_eq!(*calls.lock().unwrap(), 0);
-        sink.process_chunk(chunk(&voice, FRAME));
-        for _ in 0..3 {
-            sink.process_chunk(chunk(&noise, FRAME));
-        }
-        assert_eq!(*calls.lock().unwrap(), 0);
-        sink.process_chunk(chunk(&noise, FRAME));
-        sink.process_chunk(chunk(&noise, FRAME));
-        assert_eq!(*calls.lock().unwrap(), 1);
-        sink.process_chunk(chunk(&voice, FRAME));
-        for _ in 0..4 {
-            sink.process_chunk(chunk(&noise, FRAME));
-        }
-        assert_eq!(*calls.lock().unwrap(), 2);
-        let saved = sink.finish().samples;
-        assert_eq!(
-            saved.len(),
-            if policy == VadPolicy::Disabled { 60 } else { 8 }
-        );
-        assert_eq!(saved, *h.fed.lock().unwrap());
-    }
-}
-
 #[test]
 fn a_recording_stopped_before_any_audio_is_not_silent_input() {
     // A quick tap that ends before the device delivers its first chunk says

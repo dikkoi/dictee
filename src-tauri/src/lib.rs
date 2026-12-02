@@ -14,8 +14,6 @@ mod helpers;
 mod input;
 mod language_detection;
 mod languages;
-#[cfg(target_os = "windows")]
-mod live_dictation;
 mod llm_client;
 mod managers;
 mod memory;
@@ -229,10 +227,6 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     app_handle.manage(history_manager.clone());
     app_handle.manage(tray::TrayState::new());
     app_handle.manage(TranscriptionJobManager::new(app_handle));
-    #[cfg(target_os = "windows")]
-    if settings::get_settings(app_handle).preview.live_dictation() {
-        live_dictation::watch_focus();
-    }
     transcription_manager.preload_for_preview();
 
     // Note: Shortcuts are NOT initialized here.
