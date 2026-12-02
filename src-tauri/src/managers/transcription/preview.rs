@@ -10,6 +10,8 @@ mod words;
 use stability::{compare, confirmed_range, tail_is_worth_decoding, Candidate};
 use words::timed_words;
 
+use super::dictation_perf::{LivePerf, PreviewPerf};
+
 use super::{
     emit_stream_text, PreviewScript, RunOutcome, RunSetup, StreamFinalizeReply,
     TranscriptionManager,
@@ -45,7 +47,7 @@ pub(super) struct Preview<'a> {
     interval_ms: u32,
     started: Instant,
     emitted: bool,
-    skipped: u64,
+    perf: PreviewPerf,
     script: PreviewScript,
 }
 
@@ -59,6 +61,7 @@ impl<'a> Preview<'a> {
         detect_language: bool,
         session_id: u32,
         max_timestamps: TimestampKind,
+        started: Instant,
     ) -> Self {
         let tuning = settings.effective_tuning();
         let has_words = matches!(max_timestamps, TimestampKind::Word | TimestampKind::Token);
@@ -96,9 +99,9 @@ impl<'a> Preview<'a> {
             next: Instant::now(),
             window_ms: tuning.window_ms,
             interval_ms: tuning.interval_ms,
-            started: Instant::now(),
+            started,
             emitted: false,
-            skipped: 0,
+            perf: PreviewPerf::default(),
         }
     }
 
@@ -147,6 +150,7 @@ impl<'a> Preview<'a> {
             );
         let start_time = Instant::now();
         let model_audio = self.audio[start - base..].to_vec();
+        let window_samples = model_audio.len();
         let result = self.tm.engine.try_preview(
             model_audio,
             self.setup.run_options.clone(),
@@ -156,12 +160,20 @@ impl<'a> Preview<'a> {
             false,
         );
         let elapsed = start_time.elapsed();
+        match &result {
+            Ok(Some(transcript)) => {
+                self.perf
+                    .record_pass(elapsed, window_samples, Some(transcript))
+            }
+            Ok(None) => self.perf.skipped += 1,
+            Err(_) => self.perf.record_pass(elapsed, window_samples, None),
+        }
         if self.stopped.load(Ordering::Acquire) {
             return;
         }
         match result {
             Ok(Some(result)) => self.accept(start, result),
-            Ok(None) => self.skipped += 1,
+            Ok(None) => {}
             Err(error) => {
                 log::info!("Preview disabled for current recording: {error}");
                 self.stopped.store(true, Ordering::Release);
@@ -186,12 +198,21 @@ impl<'a> Preview<'a> {
             self.interval_ms,
             (self.received - start) / SAMPLES_PER_MS,
             self.received / SAMPLES_PER_MS,
-            self.skipped
+            self.perf.skipped
         );
     }
 
-    pub(super) fn finish(mut self, audio: &[f32], model_id: &str) -> StreamFinalizeReply {
-        let fallback = |reason| {
+    pub(super) fn finish(
+        mut self,
+        audio: &[f32],
+        model_id: &str,
+        perf: &mut LivePerf,
+    ) -> StreamFinalizeReply {
+        perf.preview = std::mem::take(&mut self.perf);
+        let mut fallback = |reason| {
+            if self.finalization != PreviewFinalization::FullQuality {
+                perf.fallback = Some(reason);
+            }
             log::debug!("Preview finalization: policy={:?} reuse=skipped reason={reason} confirmed_ms={} total_ms={}",
                 self.finalization, self.anchor / SAMPLES_PER_MS, audio.len() / SAMPLES_PER_MS);
             Ok(None)
@@ -242,17 +263,20 @@ impl<'a> Preview<'a> {
         let started = Instant::now();
         let tail_ms = (audio.len() - origin) / SAMPLES_PER_MS;
         log::debug!("Preview tail decode: input_ms={tail_ms}");
-        let mut tail = match self.tm.run_batch(
+        let tail_result = self.tm.run_batch(
             self.mark,
             audio[origin..].to_vec(),
             &self.setup.run_options,
             model_id,
-        ) {
+        );
+        let mut tail = match tail_result {
             Ok(tail) => tail,
             Err(EngineError::Cancelled) => return Err(EngineError::Cancelled),
             Err(error) => {
                 log::debug!("Preview tail decode failed: {error}");
-                return fallback("tail_decode_failed");
+                let outcome = fallback("tail_decode_failed");
+                perf.preview.tail.record(audio.len() - origin, None);
+                return outcome;
             }
         };
         // Inspect both sides of the boundary, so an ambiguous word or absent
@@ -262,8 +286,13 @@ impl<'a> Preview<'a> {
         let Some(boundary) =
             tail_boundary(&words, last, self.anchor - origin, audio.len() - origin)
         else {
-            return fallback("tail_boundary_unverified");
+            let outcome = fallback("tail_boundary_unverified");
+            perf.preview.tail.record(audio.len() - origin, Some(&tail));
+            return outcome;
         };
+        perf.preview.tail.record(audio.len() - origin, Some(&tail));
+        perf.preview.reused_samples = origin;
+        perf.applied = Some("ReusePreview");
         let mut text = self.committed;
         for word in &words[boundary + 1..] {
             text.push(' ');
@@ -341,6 +370,12 @@ impl<'a> Preview<'a> {
                     words[run.start].start / SAMPLES_PER_MS
                 );
             }
+            let covered_from = if recovered {
+                words[run.start].start
+            } else {
+                old_anchor
+            };
+            self.perf.confirmed_samples += words[run.end - 1].end.saturating_sub(covered_from);
             for word in &words[run.clone()] {
                 self.anchor = word.end;
                 if !self.committed.is_empty() {
@@ -368,6 +403,7 @@ impl<'a> Preview<'a> {
         if self.visible && !self.stopped.load(Ordering::Acquire) {
             if !self.emitted && (!self.committed.is_empty() || !tentative.trim().is_empty()) {
                 self.emitted = true;
+                self.perf.first_text = Some(self.started.elapsed());
                 log::debug!(
                     "First preview text after {} ms",
                     self.started.elapsed().as_millis()

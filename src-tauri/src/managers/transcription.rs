@@ -36,6 +36,9 @@ use tauri_specta::Event;
 use transcribe_cpp::{Backend, RunOptions, Task, Transcript};
 
 mod chunked;
+mod dictation_perf;
+pub(crate) use dictation_perf::DictationPerf;
+use dictation_perf::{DecodeWork, LivePerf};
 mod job;
 mod live;
 pub mod policy;
@@ -112,7 +115,7 @@ enum StreamCmd {
     /// transcription). `Err(Cancelled)` if the finalize itself was cancelled.
     /// `audio` is the recording after VAD, including frames flushed at Stop.
     Finalize {
-        reply: mpsc::Sender<StreamFinalizeReply>,
+        reply: mpsc::Sender<(StreamFinalizeReply, LivePerf)>,
         audio: Arc<Vec<f32>>,
     },
     Cancel,
@@ -938,8 +941,9 @@ impl TranscriptionManager {
         self.stream_active.store(false, Ordering::Release);
 
         let manager = self.clone();
+        let started = Instant::now();
         thread::spawn(move || {
-            manager.run_stream_worker(rx, cancelled, worker_id, preview, preview_stopped)
+            manager.run_stream_worker(rx, cancelled, worker_id, preview, preview_stopped, started)
         });
     }
 
@@ -950,6 +954,7 @@ impl TranscriptionManager {
         worker_id: u64,
         preview: crate::settings::PreviewSettings,
         preview_stopped: Arc<AtomicBool>,
+        started: Instant,
     ) {
         let _worker = StreamWorkerGuard {
             worker_id,
@@ -1009,6 +1014,7 @@ impl TranscriptionManager {
             pseudo,
             preview_stopped,
             worker_id as u32,
+            started,
         ) else {
             // Nothing to decode live: the recording is transcribed in batch.
             self.router.clear();
@@ -1040,9 +1046,13 @@ impl TranscriptionManager {
                     session.feed(pcm);
                 }
                 StreamCmd::Finalize { reply, audio } => {
-                    let outcome = session.finish(&audio);
+                    let mut perf = LivePerf {
+                        requested: Some(preview),
+                        ..LivePerf::default()
+                    };
+                    let outcome = session.finish(&audio, &mut perf);
                     drop(audio);
-                    let _ = reply.send(outcome);
+                    let _ = reply.send((outcome, perf));
                     return;
                 }
                 // Dropping the session resets the worker's stream.
@@ -1062,7 +1072,7 @@ impl TranscriptionManager {
     /// cancelled. There is no timeout here: waiting behind a model load is a
     /// queue position, not a failure (#1841), and the engine bounds the
     /// finalize itself by the audio it still has to decode.
-    fn finalize_live(&self, audio: &Arc<Vec<f32>>) -> Result<Option<RunOutcome>> {
+    fn finalize_live(&self, audio: &Arc<Vec<f32>>, perf: &mut LivePerf) -> Result<Option<RunOutcome>> {
         let Some(route) = self.router.take() else {
             return Ok(None);
         };
@@ -1075,8 +1085,10 @@ impl TranscriptionManager {
             return Ok(None);
         }
         match reply_rx.recv() {
-            Ok(Ok(outcome)) => Ok(outcome),
-            Ok(Err(e)) => Err(e.into()),
+            Ok((outcome, live_perf)) => {
+                *perf = live_perf;
+                outcome.map_err(Into::into)
+            }
             Err(_) => Ok(None),
         }
     }
@@ -1120,17 +1132,22 @@ impl TranscriptionManager {
     /// Transcribe a whole clip in batch: a re-transcribed history entry, or
     /// a file from the CLI.
     pub fn transcribe(&self, audio: Vec<f32>) -> Result<String> {
-        Ok(self.complete(Instant::now(), audio, None)?.text)
+        Ok(self.complete(Instant::now(), audio, None, None)?.text)
     }
 
     /// Transcribe a finished recording: what its live decode produced, or a
     /// batch run of the whole recording when there is no live result.
-    pub fn transcribe_recording(&self, samples: Vec<f32>) -> Result<Transcription> {
+    pub(crate) fn transcribe_recording(&self, samples: Vec<f32>, perf: &mut DictationPerf) -> Result<Transcription> {
         let started = Instant::now();
         let samples = Arc::new(samples);
-        let live = self.finalize_live(&samples)?;
+        let live = self.finalize_live(&samples, &mut perf.live)?;
         let samples = Arc::try_unwrap(samples).unwrap_or_else(|samples| samples.to_vec());
-        self.complete(started, samples, live)
+        let result = self.complete(started, samples, live, Some(perf));
+        perf.finalization = Some(started.elapsed());
+        if result.as_ref().is_ok_and(|output| !output.text.trim().is_empty()) {
+            perf.final_text_at = Some(Instant::now());
+        }
+        result
     }
 
     /// The final text of one transcription, from its live result or else a
@@ -1140,6 +1157,7 @@ impl TranscriptionManager {
         started: Instant,
         audio: Vec<f32>,
         live: Option<RunOutcome>,
+        mut perf: Option<&mut DictationPerf>,
     ) -> Result<Transcription> {
         #[cfg(debug_assertions)]
         if std::env::var("HANDY_FORCE_TRANSCRIPTION_FAILURE").is_ok() {
@@ -1159,16 +1177,34 @@ impl TranscriptionManager {
             });
         }
 
+        let mut unreported_batch = DecodeWork::default();
         let outcome = match live {
-            Some(outcome) => outcome,
+            Some(outcome) => Ok(outcome),
             None => {
                 debug!(
                     "Final transcription: path=batch input_ms={}",
                     audio_len / 16
                 );
-                self.decode_batch(audio)?
+                let work = match perf.as_deref_mut() {
+                    Some(perf) => {
+                        perf.live.applied = Some("FullQuality");
+                        &mut perf.live.batch
+                    }
+                    None => &mut unreported_batch,
+                };
+                self.decode_batch(audio, work)
             }
         };
+        if let Some(perf) = perf {
+            let model = self.get_current_model().map(|id| {
+                self.model_manager.get_model_info(&id).map_or(id, |info| info.name)
+            });
+            let loaded = self.engine.loaded();
+            perf.note_batch_fallback(loaded.as_ref().is_some_and(|info| info.capabilities.supports_streaming));
+            let device = loaded.map(|info| format!("{} ({})", info.device, info.backend));
+            perf.set_engine(model, device);
+        }
+        let outcome = outcome?;
         let settings = get_settings(&self.app_handle);
         let language = outcome
             .setup
@@ -1210,13 +1246,13 @@ impl TranscriptionManager {
 
     /// Decode a whole clip with the loaded model, loading it first if a load
     /// is under way.
-    fn decode_batch(&self, audio: Vec<f32>) -> Result<RunOutcome> {
+    fn decode_batch(&self, audio: Vec<f32>, work: &mut DecodeWork) -> Result<RunOutcome> {
         // A cancel from here on (during the model-load wait or chunk planning
         // included) stops every run of this transcription.
         let mark = self.engine.cancel_mark();
         self.touch_activity();
         let batch = self.batch_context(&audio)?;
-        self.transcribe_cpp(mark, batch, audio)
+        self.transcribe_cpp(mark, batch, audio, work)
     }
 
     /// Waits out any model load, then reads what a batch transcription of
@@ -1319,6 +1355,7 @@ impl TranscriptionManager {
         mark: CancelMark,
         batch: BatchContext,
         audio: Vec<f32>,
+        work: &mut DecodeWork,
     ) -> Result<RunOutcome> {
         let BatchContext {
             info,
@@ -1337,13 +1374,14 @@ impl TranscriptionManager {
                     audio,
                     &active_model,
                     settings.vad_backend,
+                    work,
                 )
                 .map_err(engine_error)?,
                 BatchDecode::Whole => {
-                    let transcript = self
-                        .run_batch(mark, audio, &setup.run_options, &active_model)
-                        .map_err(engine_error)?;
-                    (vec![transcript], setup)
+                    let samples = audio.len();
+                    let result = self.run_batch(mark, audio, &setup.run_options, &active_model);
+                    work.record(samples, result.as_ref().ok());
+                    (vec![result.map_err(engine_error)?], setup)
                 }
             };
         let (text, model_detected_language) = join_chunks(transcripts);
@@ -1600,6 +1638,7 @@ fn lock_perf(perf: &Mutex<StreamPerf>) -> MutexGuard<'_, StreamPerf> {
 struct StreamPerf {
     feed_count: u64,
     emit_count: u64,
+    first_text: Option<Duration>,
     streamed_samples: u64,
     stream_compute_elapsed: Duration,
     last_log: Instant,
@@ -1614,6 +1653,7 @@ impl StreamPerf {
         Self {
             feed_count: 0,
             emit_count: 0,
+            first_text: None,
             streamed_samples: 0,
             stream_compute_elapsed: Duration::ZERO,
             last_log: Instant::now(),
@@ -1986,7 +2026,7 @@ fn drain_until_finalize(rx: mpsc::Receiver<StreamCmd>) {
         match cmd {
             StreamCmd::Feed(_) => {}
             StreamCmd::Finalize { reply, .. } => {
-                let _ = reply.send(Ok(None));
+                let _ = reply.send((Ok(None), LivePerf::default()));
                 break;
             }
             StreamCmd::Cancel => break,

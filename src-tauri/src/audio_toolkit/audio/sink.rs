@@ -71,6 +71,7 @@ pub type AudioFrameCallback = Arc<dyn Fn(&[f32]) + Send + Sync + 'static>;
 pub struct CapturedAudio {
     /// 16 kHz mono samples that passed the VAD policy.
     pub samples: Vec<f32>,
+    pub raw_samples: usize,
     /// Every sample received (pre-VAD) was exactly zero, e.g. a muted mic.
     /// False when no audio arrived at all.
     pub input_silent: bool,
@@ -91,6 +92,7 @@ pub struct CaptureSink {
     /// counts; readiness is not speech.
     ready: Option<mpsc::Sender<()>>,
     samples: Vec<f32>,
+    raw_samples: usize,
     heard_sound: bool,
 }
 
@@ -127,6 +129,7 @@ impl CaptureSink {
             on_audio,
             ready: Some(ready),
             samples: Vec::new(),
+            raw_samples: 0,
             heard_sound: false,
         }
     }
@@ -157,6 +160,7 @@ impl CaptureSink {
         }
         CapturedAudio {
             samples: self.samples,
+            raw_samples: self.raw_samples,
             // `ready` is spent on the first chunk, so `None` means audio came.
             input_silent: self.ready.is_none() && !self.heard_sound,
             vad: self.vad,
@@ -180,6 +184,7 @@ impl Sink for CaptureSink {
 
         // Mono by construction: the recorder mixes down or picks one channel.
         let real = &chunk.samples[..chunk.valid_frames];
+        self.raw_samples += real.len();
         if let Some(levels) = self.visualizer.feed(real) {
             (self.on_levels)(levels);
         }

@@ -114,6 +114,7 @@ pub(super) struct WinTxShared {
     fixed_delay_after: Option<Duration>,
     chord_done_at: Mutex<Option<Instant>>,
     finished: Mutex<Option<Sender<Result<(), String>>>>,
+    settled: Mutex<Option<Sender<Instant>>>,
     app_handle: tauri::AppHandle,
     auto_submit: bool,
     auto_submit_key: AutoSubmitKey,
@@ -505,6 +506,10 @@ fn on_timer(shared: &WinTxShared) {
         let _ = finished.send(result);
     }
 
+    if let Some(settled) = shared.settled.lock().unwrap().take() {
+        let _ = settled.send(Instant::now());
+    }
+
     if let Ok(mut slot) = PENDING.lock() {
         let is_us = slot
             .as_ref()
@@ -607,6 +612,7 @@ pub(crate) fn run(
     auto_submit_key: AutoSubmitKey,
     clipboard_handling: ClipboardHandling,
     fixed_delays: Option<(Duration, Duration)>,
+    settled: Option<Sender<Instant>>,
 ) -> Result<(), String> {
     let (finished_tx, finished_rx) = std::sync::mpsc::channel();
     let shared = Arc::new(WinTxShared {
@@ -617,6 +623,7 @@ pub(crate) fn run(
         fixed_delay_after: fixed_delays.map(|(_, after)| after),
         chord_done_at: Mutex::new(None),
         finished: Mutex::new(fixed_delays.map(|_| finished_tx)),
+        settled: Mutex::new(settled),
         app_handle: app_handle.clone(),
         auto_submit,
         auto_submit_key,

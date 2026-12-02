@@ -901,7 +901,11 @@ fn sends_keys(paste_method: PasteMethod) -> bool {
 
 /// Pastes `text` into the focused app. Call from a worker thread, never the main
 /// thread: it sleeps between steps (input injection hops via `with_enigo`).
-pub fn paste(text: String, app_handle: AppHandle) -> Result<PasteOutcome, String> {
+pub(crate) fn paste(
+    text: String,
+    app_handle: AppHandle,
+    settled: Option<mpsc::Sender<std::time::Instant>>,
+) -> Result<PasteOutcome, String> {
     let _paste = PASTE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let settings = get_settings(&app_handle);
 
@@ -910,7 +914,7 @@ pub fn paste(text: String, app_handle: AppHandle) -> Result<PasteOutcome, String
     // paste still runs as usual; only what Handy reports changes.
     let blocked =
         sends_keys(settings.paste_method) && crate::utils::foreground_window_is_elevated();
-    let result = paste_as_configured(text, app_handle, settings);
+    let result = paste_as_configured(text, app_handle, settings, settled);
     if !blocked {
         return result.map(|()| PasteOutcome::Pasted);
     }
@@ -924,6 +928,7 @@ fn paste_as_configured(
     text: String,
     app_handle: AppHandle,
     settings: AppSettings,
+    _settled: Option<mpsc::Sender<std::time::Instant>>,
 ) -> Result<(), String> {
     let paste_method = settings.paste_method;
     let paste_delay_ms = settings.paste_delay_ms;
@@ -975,6 +980,7 @@ fn paste_as_configured(
                         auto_submit_key,
                         clipboard_handling,
                         fixed_delays,
+                        _settled.filter(|_| fixed_delays.is_none()),
                     )
                 });
             }

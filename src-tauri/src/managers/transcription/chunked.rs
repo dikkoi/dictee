@@ -6,7 +6,7 @@ use std::time::Instant;
 use log::info;
 use transcribe_cpp::Transcript;
 
-use super::{RunSetup, TranscriptionManager};
+use super::{DecodeWork, RunSetup, TranscriptionManager};
 use crate::audio_toolkit::chunking::Chunker;
 use crate::engine_supervisor::{CancelMark, EngineError, LoadedInfo};
 use crate::language_detection::Plan;
@@ -54,6 +54,7 @@ pub(super) struct ChunkedDecode<'a> {
     /// The first run that failed or was cancelled; nothing more is decoded
     /// after it.
     failure: Option<EngineError>,
+    work: DecodeWork,
 }
 
 impl<'a> ChunkedDecode<'a> {
@@ -74,6 +75,7 @@ impl<'a> ChunkedDecode<'a> {
             chunker: Chunker::new(Box::new(move || create_detector(backend, &app_handle))),
             transcripts: Vec::new(),
             failure: None,
+            work: DecodeWork::default(),
         }
     }
 
@@ -85,10 +87,12 @@ impl<'a> ChunkedDecode<'a> {
         audio: Vec<f32>,
         model_id: &str,
         backend: VadBackend,
+        work: &mut DecodeWork,
     ) -> Result<(Vec<Transcript>, RunSetup), EngineError> {
         let mut decode = Self::new(tm, mark, setup, model_id, backend);
         decode.push(audio);
-        decode.finish()
+        work.merge(std::mem::take(&mut decode.work));
+        decode.finish(work)
     }
 
     /// Samples pushed so far.
@@ -118,11 +122,15 @@ impl<'a> ChunkedDecode<'a> {
 
     /// Decodes what is left. Every chunk's transcript in order and the setup
     /// they ran with, or the run that failed or was cancelled.
-    pub(super) fn finish(mut self) -> Result<(Vec<Transcript>, RunSetup), EngineError> {
+    pub(super) fn finish(
+        mut self,
+        work: &mut DecodeWork,
+    ) -> Result<(Vec<Transcript>, RunSetup), EngineError> {
         if self.failure.is_none() {
             let chunks = self.chunker.finish();
             self.decode(chunks);
         }
+        work.merge(std::mem::take(&mut self.work));
         if let Some(failure) = self.failure {
             return Err(failure);
         }
@@ -150,10 +158,12 @@ impl<'a> ChunkedDecode<'a> {
             let run_options = self.setup.resolve(self.tm, &chunk).run_options.clone();
             let audio_secs = chunk.len() as f64 / 16_000.0;
             let started = Instant::now();
-            match self
+            let samples = chunk.len();
+            let result = self
                 .tm
-                .run_batch(self.mark, chunk, &run_options, &self.model_id)
-            {
+                .run_batch(self.mark, chunk, &run_options, &self.model_id);
+            self.work.record(samples, result.as_ref().ok());
+            match result {
                 Ok(transcript) => {
                     self.transcripts.push(transcript);
                     // Real-time factor: audio seconds decoded per second of

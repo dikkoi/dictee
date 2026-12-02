@@ -3,11 +3,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use log::{debug, error, info};
 use transcribe_cpp::StreamOptions;
 
 use super::chunked::{ChunkSetup, ChunkedDecode, PendingSetup};
+use super::dictation_perf::LivePerf;
 use super::policy::LiveDecode;
 use super::preview::Preview;
 use super::{
@@ -49,6 +51,7 @@ impl<'a> LiveSession<'a> {
         pseudo: bool,
         stopped: Arc<AtomicBool>,
         session_id: u32,
+        started: Instant,
     ) -> Option<Self> {
         if mode == LiveDecode::None && !pseudo {
             return None;
@@ -76,6 +79,7 @@ impl<'a> LiveSession<'a> {
                 plan.detects(),
                 session_id,
                 info.capabilities.max_timestamp_kind,
+                started,
             )
         });
         let decoder = match mode {
@@ -84,7 +88,8 @@ impl<'a> LiveSession<'a> {
                 // A stream's language is fixed before any audio, so it can't
                 // be detected; a detect plan falls back.
                 let setup = tm.setup_for(info, &settings, &plan, &[]);
-                let stream = StreamSession::begin(tm, info, &settings, &setup, model_id, visible)?;
+                let stream =
+                    StreamSession::begin(tm, info, &settings, &setup, model_id, visible, started)?;
                 LiveDecoder::Stream(stream, Box::new(setup))
             }
             LiveDecode::Chunked => {
@@ -128,24 +133,26 @@ impl<'a> LiveSession<'a> {
     }
 
     /// The live result; `None` to transcribe the recording in batch instead.
-    pub(super) fn finish(self, audio: &[f32]) -> StreamFinalizeReply {
+    pub(super) fn finish(self, audio: &[f32], perf: &mut LivePerf) -> StreamFinalizeReply {
         if let Some(preview) = self.preview {
-            if let Some(outcome) = preview.finish(audio, &self.model_id)? {
+            if let Some(outcome) = preview.finish(audio, &self.model_id, perf)? {
                 return Ok(Some(outcome));
             }
         }
         match self.decoder {
             LiveDecoder::Idle => Ok(None),
             LiveDecoder::Stream(stream, setup) => {
-                Ok(stream
-                    .finish()?
-                    .map(|(text, model_detected_language)| RunOutcome {
+                perf.native_first_text = lock_perf(&stream.perf).first_text;
+                Ok(stream.finish()?.map(|(text, model_detected_language)| {
+                    perf.applied = Some("NativeStreaming");
+                    RunOutcome {
                         setup: *setup,
                         text,
                         model_detected_language,
-                    }))
+                    }
+                }))
             }
-            LiveDecoder::Chunked(chunks) => finish_chunks(*chunks, audio.len()),
+            LiveDecoder::Chunked(chunks) => finish_chunks(*chunks, audio.len(), perf),
         }
     }
 }
@@ -153,6 +160,7 @@ impl<'a> LiveSession<'a> {
 fn finish_chunks(
     chunks: ChunkedDecode<'_>,
     recorded_samples: usize,
+    perf: &mut LivePerf,
 ) -> Result<Option<RunOutcome>, EngineError> {
     // A failure stops the decode short of the recording; report the failure.
     if chunks.samples() != recorded_samples && !chunks.failed() {
@@ -164,7 +172,7 @@ fn finish_chunks(
         return Ok(None);
     }
     let while_recording = chunks.decoded();
-    match chunks.finish() {
+    match chunks.finish(&mut perf.batch) {
         Ok((transcripts, setup)) => {
             if while_recording > 0 {
                 info!(
@@ -173,6 +181,11 @@ fn finish_chunks(
                     transcripts.len()
                 );
             }
+            perf.applied = Some(if while_recording == 0 {
+                "FullQuality"
+            } else {
+                "LiveChunks"
+            });
             let (text, model_detected_language) = join_chunks(transcripts);
             Ok(Some(RunOutcome {
                 setup,
@@ -208,6 +221,7 @@ impl<'a> StreamSession<'a> {
         setup: &RunSetup,
         model_id: &str,
         visible: bool,
+        started: Instant,
     ) -> Option<Self> {
         let output_language = setup.output_language(settings, None);
 
@@ -223,6 +237,9 @@ impl<'a> StreamSession<'a> {
                 perf.record_compute(progress.elapsed);
                 perf.record_update(&progress.update);
                 if let Some(text) = progress.text.filter(|_| visible) {
+                    if !text.committed.trim().is_empty() || !text.tentative.trim().is_empty() {
+                        perf.first_text.get_or_insert_with(|| started.elapsed());
+                    }
                     perf.record_emit();
                     let (committed, tentative) =
                         preview_script.convert(&text.committed, &text.tentative);

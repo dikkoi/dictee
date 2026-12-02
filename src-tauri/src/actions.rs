@@ -754,7 +754,8 @@ impl ShortcutAction for TranscribeAction {
             );
 
             let stop_recording_time = Instant::now();
-            if let Some(samples) = rm.stop_recording(&binding_id, cancel_generation) {
+            if let Some((samples, raw_samples, vad_samples)) = rm.stop_recording(&binding_id, cancel_generation) {
+                let mut perf = crate::managers::transcription::DictationPerf::new(raw_samples, vad_samples, stop_time, get_settings(&ah).preview);
                 // Read now: by the time transcribing ends, another take may
                 // have replaced it.
                 let input_silent = rm.last_input_silent();
@@ -777,6 +778,7 @@ impl ShortcutAction for TranscribeAction {
                     // Tear down any streaming worker so its channel doesn't leak
                     // and block the next start_stream.
                     tm.cancel_stream();
+                    perf.log(None, &"no_audio");
                     finish_without_text(&ah, input_silent, 0, stop_time);
                 } else {
                     // Save WAV concurrently with transcription
@@ -794,7 +796,7 @@ impl ShortcutAction for TranscribeAction {
                     // otherwise a batch run of the samples. A cancel is surfaced
                     // as an error, so it never starts a batch run.
                     let transcription_time = Instant::now();
-                    let transcription_result = tm.transcribe_recording(samples);
+                    let transcription_result = tm.transcribe_recording(samples, &mut perf);
 
                     // Await WAV save and verify
                     let wav_saved = match wav_handle.await {
@@ -893,10 +895,10 @@ impl ShortcutAction for TranscribeAction {
                             };
 
                             if final_text.is_empty() {
+                                perf.log(None, &"no_text");
                                 finish_without_text(&ah, input_silent, sample_count, stop_time);
                             } else {
                                 let ah_clone = ah.clone();
-                                let paste_time = Instant::now();
                                 let post_process_failed = processed.post_process_failed;
                                 let rm_for_paste = Arc::clone(&rm);
                                 // Taken before the paste thread exists, and so
@@ -920,13 +922,18 @@ impl ShortcutAction for TranscribeAction {
                                         // UI while this paste ran.
                                         let owns_ui =
                                             || RECORDING_SESSION.load(Ordering::SeqCst) == session;
-                                        let result = utils::paste(final_text, ah_clone.clone());
+                                        let paste_time = Instant::now();
+                                        let (settled, completion) = std::sync::mpsc::channel();
+                                        let result = utils::paste(
+                                            final_text, ah_clone.clone(), Some(settled),
+                                        );
+                                        let paste_done = Instant::now();
                                         let (outcome, notice) =
                                             match result {
                                                 Ok(utils::PasteOutcome::Pasted) => {
                                                     debug!(
                                                         "Text pasted successfully in {:?}",
-                                                        paste_time.elapsed()
+                                                        paste_done.duration_since(paste_time)
                                                     );
                                                     // Leave a newer session's notice alone.
                                                     if owns_ui() {
@@ -982,6 +989,17 @@ impl ShortcutAction for TranscribeAction {
                                             sample_count,
                                             stop_time,
                                         );
+                                        // The Windows receipt-based paste can settle after
+                                        // the output notification. Keep that wait off the UI.
+                                        use std::sync::mpsc::RecvTimeoutError;
+                                        let finished = match completion.recv_timeout(
+                                            crate::paste_tx::RESTORE_TIMEOUT + Duration::from_secs(1),
+                                        ) {
+                                            Ok(settled) => Some(settled),
+                                            Err(RecvTimeoutError::Disconnected) => Some(paste_done),
+                                            Err(RecvTimeoutError::Timeout) => None,
+                                        };
+                                        perf.log(finished.map(|end| (paste_time, end)), &outcome);
                                     })
                                     .map(|_| ())
                                     .unwrap_or_else(|e| {
@@ -1007,6 +1025,7 @@ impl ShortcutAction for TranscribeAction {
                                 return;
                             }
 
+                            perf.log(None, &TranscriptionOutcome::Failed);
                             error!("Transcription failed: {}", err);
                             notices::raise(
                                 &ah,
