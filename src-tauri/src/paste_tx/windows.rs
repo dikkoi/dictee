@@ -30,7 +30,7 @@ use windows::Win32::Foundation::{
 
 use super::{evaluate, send_chord, TxState, WaitDecision};
 use crate::clipboard::send_return_key;
-use crate::input::EnigoState;
+use crate::input::{paste_text_direct, EnigoState};
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
 use crate::settings::{AutoSubmitKey, ClipboardHandling, PasteMethod};
 use windows::Win32::Foundation::GlobalFree;
@@ -398,18 +398,29 @@ unsafe fn history_marker() -> Result<SavedFormat, String> {
     SavedFormat::from_bytes(format, &1u32.to_ne_bytes())
 }
 
+enum PublishError {
+    Snapshot(String),
+    Other(String),
+}
+
+impl From<String> for PublishError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
 /// Snapshot and publication share one clipboard lock.
-unsafe fn publish(hwnd: HWND, shared: &WinTxShared) -> Result<(), String> {
+unsafe fn publish(hwnd: HWND, shared: &WinTxShared) -> Result<(), PublishError> {
     let marker = history_marker()?;
     OpenClipboard(Some(hwnd)).map_err(|e| format!("OpenClipboard failed: {e}"))?;
     let result = (|| {
-        *shared.snapshot.lock().unwrap() = snapshot_clipboard()?;
+        *shared.snapshot.lock().unwrap() = snapshot_clipboard().map_err(PublishError::Snapshot)?;
         EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
         if let Err(error) = marker.publish().and_then(|()| publish_text(shared)) {
             if let Err(restore_error) = restore_snapshot(shared) {
-                return Err(format!("{error}; restoration failed: {restore_error}"));
+                return Err(format!("{error}; restoration failed: {restore_error}").into());
             }
-            return Err(error);
+            return Err(error.into());
         }
         shared.owner.store(hwnd.0 as usize, Ordering::Release);
         Ok(())
@@ -541,19 +552,19 @@ unsafe fn destroy_window_and_shared(hwnd: HWND) {
     }
 }
 
-fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), String>>) {
+fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), PublishError>>) {
     unsafe {
         // Settle any previous transaction first so the snapshot captures the
         // user's original clipboard, not the previous transcript.
         if let Err(e) = flush_pending() {
-            let _ = ready.send(Err(e));
+            let _ = ready.send(Err(e.into()));
             return;
         }
 
         let hinstance = match GetModuleHandleW(PCWSTR::null()) {
             Ok(hmodule) => HINSTANCE(hmodule.0),
             Err(e) => {
-                let _ = ready.send(Err(format!("GetModuleHandle failed: {e}")));
+                let _ = ready.send(Err(format!("GetModuleHandle failed: {e}").into()));
                 return;
             }
         };
@@ -575,7 +586,7 @@ fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), String>>) {
         ) {
             Ok(hwnd) => hwnd,
             Err(e) => {
-                let _ = ready.send(Err(format!("CreateWindowEx failed: {e}")));
+                let _ = ready.send(Err(format!("CreateWindowEx failed: {e}").into()));
                 return;
             }
         };
@@ -587,7 +598,9 @@ fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), String>>) {
 
         if SetTimer(Some(hwnd), TIMER_ID, TIMER_INTERVAL_MS, None) == 0 {
             destroy_window_and_shared(hwnd);
-            let _ = ready.send(Err("Cannot start the clipboard restore timer".into()));
+            let _ = ready.send(Err(PublishError::Other(
+                "Cannot start the clipboard restore timer".into(),
+            )));
             return;
         }
         if let Err(e) = publish(hwnd, &shared) {
@@ -646,7 +659,21 @@ pub(crate) fn run(
     // why it could not) before injecting the chord.
     match ready_rx.recv() {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(e),
+        Ok(Err(PublishError::Snapshot(error))) if !shared.preserve_transcript => {
+            // Snapshot failed before EmptyClipboard and before any paste chord.
+            // Direct input leaves the original formats in their owner's care.
+            info!("[clipboard-paste] {error}; using direct text input");
+            paste_text_direct(enigo, text)
+                .map_err(|direct_error| format!("{error}; {direct_error}"))?;
+            if auto_submit {
+                submit_after_insert(enigo, auto_submit_key);
+            }
+            if let Some(settled) = shared.settled.lock().unwrap().take() {
+                let _ = settled.send(Instant::now());
+            }
+            return Ok(());
+        }
+        Ok(Err(PublishError::Snapshot(error) | PublishError::Other(error))) => return Err(error),
         Err(_) => return Err("reliable paste worker died before publishing".to_string()),
     }
     if let Some((before, _)) = fixed_delays {
@@ -683,12 +710,16 @@ pub(crate) fn run(
         result?;
         restored?;
         if auto_submit {
-            thread::sleep(Duration::from_millis(50));
-            if let Err(e) = send_return_key(enigo, auto_submit_key) {
-                warn!("Paste succeeded, but auto-submit failed: {e}");
-            }
+            submit_after_insert(enigo, auto_submit_key);
         }
         return Ok(());
     }
     result
+}
+
+fn submit_after_insert(enigo: &mut enigo::Enigo, auto_submit_key: AutoSubmitKey) {
+    thread::sleep(Duration::from_millis(50));
+    if let Err(e) = send_return_key(enigo, auto_submit_key) {
+        warn!("Paste succeeded, but auto-submit failed: {e}");
+    }
 }
