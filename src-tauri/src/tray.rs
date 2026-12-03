@@ -616,9 +616,9 @@ pub fn tray_tooltip() -> String {
 
 fn version_label() -> String {
     if cfg!(debug_assertions) {
-        format!("Клавишница v{} (Dev)", env!("CARGO_PKG_VERSION"))
+        format!("dictée v{} (Dev)", env!("CARGO_PKG_VERSION"))
     } else {
-        format!("Клавишница v{}", env!("CARGO_PKG_VERSION"))
+        format!("dictée v{}", env!("CARGO_PKG_VERSION"))
     }
 }
 

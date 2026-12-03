@@ -346,9 +346,8 @@ fn is_unspaced(c: char) -> bool {
     UNSPACED.is_match(c.encode_utf8(&mut [0; 4]))
 }
 
-/// Chunk texts in order: a space between two chunks unless either side is
-/// unspaced script.
-pub fn join_transcripts<S: AsRef<str>>(texts: &[S]) -> String {
+/// Join chunk texts, optionally starting a paragraph after a sentence-ending chunk.
+pub fn join_transcripts<S: AsRef<str>>(texts: &[S], paragraphs: bool) -> String {
     let mut joined = String::new();
     let mut last: Option<char> = None;
     for text in texts {
@@ -356,13 +355,32 @@ pub fn join_transcripts<S: AsRef<str>>(texts: &[S]) -> String {
         let Some(first) = text.chars().next() else {
             continue;
         };
-        if last.is_some_and(|last| !is_unspaced(last) && !is_unspaced(first)) {
+        if paragraphs
+            && joined
+                .trim_end_matches(['"', '\'', '»', '”', ')', ']', '」', '』', '）', '】'])
+                .ends_with(['.', '?', '!', '…', '。', '？', '！'])
+        {
+            joined.push_str("\n\n");
+        } else if last.is_some_and(|last| !is_unspaced(last) && !is_unspaced(first)) {
             joined.push(' ');
         }
         joined.push_str(text);
         last = text.chars().last();
     }
     joined
+}
+
+#[test]
+fn paragraphs_join_incomplete_phrases_and_keep_completed_ones_separate() {
+    let chunks = ["«Да!»", "", "Я хотел", "добавить…", "Вот и всё."];
+    assert_eq!(
+        join_transcripts(&chunks, true),
+        "«Да!»\n\nЯ хотел добавить…\n\nВот и всё."
+    );
+    assert_eq!(
+        join_transcripts(&chunks, false),
+        "«Да!» Я хотел добавить… Вот и всё."
+    );
 }
 
 fn seconds(samples: usize) -> f64 {
@@ -453,20 +471,20 @@ mod tests {
     #[test]
     fn joins_put_spaces_only_between_spaced_scripts() {
         assert_eq!(
-            join_transcripts(&[" Hello there. ", "", "General Kenobi."]),
+            join_transcripts(&[" Hello there. ", "", "General Kenobi."], false),
             "Hello there. General Kenobi."
         );
         assert_eq!(
-            join_transcripts(&["今天天气很好。", "我们去公园吧。"]),
+            join_transcripts(&["今天天气很好。", "我们去公园吧。"], false),
             "今天天气很好。我们去公园吧。"
         );
-        assert_eq!(join_transcripts(&["I said", "你好"]), "I said你好");
+        assert_eq!(join_transcripts(&["I said", "你好"], false), "I said你好");
         assert_eq!(
-            join_transcripts(&["안녕하세요.", "반갑습니다."]),
+            join_transcripts(&["안녕하세요.", "반갑습니다."], false),
             "안녕하세요. 반갑습니다."
         );
         // CJK Extension B, outside the Basic Multilingual Plane.
-        assert_eq!(join_transcripts(&["你好𠀀", "我们"]), "你好𠀀我们");
+        assert_eq!(join_transcripts(&["你好𠀀", "我们"], false), "你好𠀀我们");
     }
 
     /// Scores each frame with its first sample, so a test clip carries its

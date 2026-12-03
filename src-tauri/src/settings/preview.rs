@@ -100,6 +100,7 @@ pub struct PreviewSettings {
     pub preload: bool,
     pub warmup: bool,
     pub vad_pause_ms: u32,
+    pub vad_paragraphs: bool,
 }
 
 impl Default for PreviewSettings {
@@ -114,6 +115,7 @@ impl Default for PreviewSettings {
             preload: false,
             warmup: false,
             vad_pause_ms: 1000,
+            vad_paragraphs: false,
         }
     }
 }

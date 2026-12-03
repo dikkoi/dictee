@@ -205,7 +205,7 @@
       "atLogin": "Start Handy when I log in",
       "finish": "Done",
       "panel": {
-        "name": "Handy",
+        "name": "dictée",
         "ready": "Ready",
         "languages": "Languages",
         "model": "Speech model",
@@ -466,6 +466,7 @@
       }
     },
     "advanced": {
+      "vadParagraphs": "Start a new paragraph after a sentence-ending pause",
       "groups": {
         "app": "App",
         "output": "Output",

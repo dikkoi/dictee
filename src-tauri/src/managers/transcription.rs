@@ -1407,7 +1407,7 @@ impl TranscriptionManager {
                     (vec![result.map_err(engine_error)?], setup)
                 }
             };
-        let (text, model_detected_language) = join_chunks(transcripts);
+        let (text, model_detected_language) = join_chunks(transcripts, false);
         Ok(RunOutcome {
             setup,
             text,
@@ -1620,13 +1620,14 @@ fn engine_error(e: EngineError) -> anyhow::Error {
 /// detected language (Whisper's audio-based LID, auto mode only; `None` when a
 /// language hint was passed). Chunks that disagree leave it unknown. A single
 /// transcript passes through untouched.
-fn join_chunks(transcripts: Vec<Transcript>) -> (String, Option<String>) {
+fn join_chunks(transcripts: Vec<Transcript>, paragraphs: bool) -> (String, Option<String>) {
     let language = agreed_language(&transcripts);
     let text = match <[Transcript; 1]>::try_from(transcripts) {
         Ok([one]) => one.text,
-        Err(many) => {
-            chunking::join_transcripts(&many.iter().map(|t| t.text.as_str()).collect::<Vec<_>>())
-        }
+        Err(many) => chunking::join_transcripts(
+            &many.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+            paragraphs,
+        ),
     };
     (text, language)
 }

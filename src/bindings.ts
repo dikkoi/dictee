@@ -1106,7 +1106,7 @@ export type PreviewTuning = {
 export type PreviewSettings = {
     enabled: boolean; recognition: RecognitionMode; output: RecognitionOutput;
     profile: PreviewProfile; tuning: PreviewTuning; preload: boolean; warmup: boolean;
-    finalization: "full_quality" | "reuse_preview" | "adaptive"; vad_pause_ms: number;
+    finalization: "full_quality" | "reuse_preview" | "adaptive"; vad_pause_ms: number; vad_paragraphs: boolean;
 };
 export type AppSettings = { 
 preview?: PreviewSettings;

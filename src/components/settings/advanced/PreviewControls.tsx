@@ -24,6 +24,7 @@ const defaults: PreviewSettings = {
   preload: false,
   warmup: false,
   vad_pause_ms: 1000,
+  vad_paragraphs: false,
 };
 
 const numbers: [keyof PreviewTuning, string, number, number, number][] = [
@@ -244,6 +245,19 @@ function PreviewForm({
               "VAD Chunking uses Standard while voice activity detection is off.",
             )}
           </p>
+        )}
+        {draft.enabled && vadChunking && (
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={draft.vad_paragraphs}
+              disabled={!vadEnabled}
+              onChange={(event) =>
+                setDraft({ ...draft, vad_paragraphs: event.target.checked })
+              }
+            />
+            {t("settings.advanced.vadParagraphs")}
+          </label>
         )}
         {draft.enabled && (
           <details

@@ -35,6 +35,7 @@ struct VadChunkDelivery<'a> {
     started: Instant,
     session_id: u32,
     visible: bool,
+    paragraphs: bool,
     perf: PreviewPerf,
 }
 
@@ -72,6 +73,7 @@ impl<'a> LiveSession<'a> {
         let settings = get_settings(&tm.app_handle);
         let plan = tm.language_plan(&settings, model_id, info);
         let visible = !preview.enabled || preview.output.shows_preview();
+        let paragraphs = preview.vad_paragraphs;
         let preview = pseudo.then(|| {
             let setup = tm.setup_for(info, &settings, &plan, &[]);
             let script = PreviewScript::new(
@@ -127,6 +129,7 @@ impl<'a> LiveSession<'a> {
                 started,
                 session_id,
                 visible,
+                paragraphs,
                 perf: PreviewPerf::default(),
             }
         });
@@ -166,7 +169,7 @@ impl<'a> LiveSession<'a> {
                 settings.chinese_script,
                 &setup.output_language(&settings, None),
             );
-            let (text, _) = script.convert(&chunks.closed_text(), "");
+            let (text, _) = script.convert(&chunks.closed_text(delivery.paragraphs), "");
             delivery
                 .perf
                 .first_text
@@ -218,11 +221,7 @@ impl<'a> LiveSession<'a> {
                 }))
             }
             LiveDecoder::Chunked(chunks) => {
-                let vad = self.vad_chunks.is_some();
-                if let Some(delivery) = self.vad_chunks {
-                    perf.preview = delivery.perf;
-                }
-                finish_chunks(*chunks, audio.len(), perf, vad)
+                finish_chunks(*chunks, audio.len(), perf, self.vad_chunks)
             }
         }
     }
@@ -232,8 +231,15 @@ fn finish_chunks(
     chunks: ChunkedDecode<'_>,
     recorded_samples: usize,
     perf: &mut LivePerf,
-    vad: bool,
+    delivery: Option<VadChunkDelivery<'_>>,
 ) -> Result<Option<RunOutcome>, EngineError> {
+    let (vad, paragraphs) = match delivery {
+        Some(delivery) => {
+            perf.preview = delivery.perf;
+            (true, delivery.paragraphs)
+        }
+        None => (false, false),
+    };
     // A failure stops the decode short of the recording; report the failure.
     if chunks.samples() != recorded_samples && !chunks.failed() {
         debug!(
@@ -256,7 +262,7 @@ fn finish_chunks(
                     transcripts.len()
                 );
             }
-            let (text, model_detected_language) = join_chunks(transcripts);
+            let (text, model_detected_language) = join_chunks(transcripts, paragraphs);
             perf.applied = Some(if vad {
                 perf.preview.reused_samples = perf.preview.confirmed_samples;
                 "VadChunking"

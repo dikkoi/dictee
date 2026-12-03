@@ -165,13 +165,13 @@ impl<'a> ChunkedDecode<'a> {
         std::mem::take(&mut self.work)
     }
 
-    pub(super) fn closed_text(&self) -> String {
+    pub(super) fn closed_text(&self, paragraphs: bool) -> String {
         let texts: Vec<_> = self
             .transcripts
             .iter()
             .map(|part| part.text.as_str())
             .collect();
-        crate::audio_toolkit::chunking::join_transcripts(&texts)
+        crate::audio_toolkit::chunking::join_transcripts(&texts, paragraphs)
     }
 
     pub(super) fn last_has_text(&self) -> bool {
