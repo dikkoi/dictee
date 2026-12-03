@@ -160,7 +160,7 @@ fn vad_keeps_speech_frames_only() {
 
 #[test]
 fn pause_boundaries_follow_delivered_audio_and_leave_the_tail_for_stop() {
-    let h = harness(VadPolicy::Pauses);
+    let h = harness(VadPolicy::Pauses { pause_ms: 1000 });
     let (tx, rx) = mpsc::channel();
     let fed = Arc::clone(&h.fed);
     let mut sink = h.sink.with_boundaries(Arc::new(move |end| {
@@ -192,11 +192,30 @@ fn continuous_speech_closes_a_chunk_at_thirty_seconds() {
         send: Arc::new(move |end| tx.send(end).unwrap()),
         last_cut: 0,
         quiet: 0,
+        pause_samples: 16_000,
     };
     boundaries.observe(30 * 16_000 - FRAME, FRAME, true, true);
     assert!(rx.try_recv().is_err());
     boundaries.observe(30 * 16_000, FRAME, true, true);
     assert_eq!(rx.try_recv().unwrap(), 30 * 16_000);
+}
+
+#[test]
+fn configured_pause_applies_even_after_twenty_seconds_of_speech() {
+    for pause_ms in [500, 1000, 1500, 2000] {
+        let (tx, rx) = mpsc::channel();
+        let mut boundaries = super::PauseBoundaries {
+            send: Arc::new(move |end| tx.send(end).unwrap()),
+            last_cut: 0,
+            quiet: 0,
+            pause_samples: pause_ms * 16,
+        };
+        let end = 21 * 16_000;
+        boundaries.observe(end, pause_ms * 16 - FRAME, false, false);
+        assert!(rx.try_recv().is_err());
+        boundaries.observe(end, FRAME, false, false);
+        assert_eq!(rx.try_recv().unwrap(), end);
+    }
 }
 
 #[test]

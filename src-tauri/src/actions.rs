@@ -581,7 +581,9 @@ impl ShortcutAction for TranscribeAction {
         let vad_policy = if !settings.vad_enabled {
             VadPolicy::Disabled
         } else if settings.preview.vad_chunking(true) {
-            VadPolicy::Pauses
+            VadPolicy::Pauses {
+                pause_ms: settings.preview.vad_pause_ms(),
+            }
         } else if settings.preview.native(model_supports_streaming) {
             VadPolicy::Streaming
         } else {
@@ -598,7 +600,10 @@ impl ShortcutAction for TranscribeAction {
             && live_decode(expected_model, settings.long_form_chunking) != LiveDecode::None
             || settings.preview.during_recording()
         {
-            tm.start_stream(settings.preview, vad_policy == VadPolicy::Pauses);
+            tm.start_stream(
+                settings.preview,
+                matches!(vad_policy, VadPolicy::Pauses { .. }),
+            );
         }
         let plan_elapsed = plan_started.elapsed();
 

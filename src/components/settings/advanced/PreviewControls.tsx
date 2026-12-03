@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { PreviewSettings, PreviewTuning } from "../../../bindings";
 import { useSettings } from "../../../hooks/useSettings";
+import { Slider } from "../../ui/Slider";
 
 const defaultTuning: PreviewTuning = {
   first_ms: 2000,
@@ -22,6 +23,7 @@ const defaults: PreviewSettings = {
   tuning: defaultTuning,
   preload: false,
   warmup: false,
+  vad_pause_ms: 1000,
 };
 
 const numbers: [keyof PreviewTuning, string, number, number, number][] = [
@@ -213,6 +215,27 @@ function PreviewForm({
               </label>
             )}
           </div>
+        )}
+        {draft.enabled && vadChunking && (
+          <Slider
+            label={label("vad_pause", "Pause between phrases")}
+            description={label(
+              "vad_pause_description",
+              "Silence required to close a phrase during dictation.",
+            )}
+            value={draft.vad_pause_ms}
+            onChange={(value) => setDraft({ ...draft, vad_pause_ms: value })}
+            min={500}
+            max={2000}
+            step={100}
+            disabled={!vadEnabled}
+            grouped
+            formatValue={(value) => `${(value / 1000).toFixed(1)} s`}
+            onReset={() => {
+              clearResult();
+              setDraft({ ...draft, vad_pause_ms: defaults.vad_pause_ms });
+            }}
+          />
         )}
         {draft.enabled && vadChunking && !vadEnabled && (
           <p role="status">

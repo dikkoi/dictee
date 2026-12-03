@@ -1422,7 +1422,7 @@ pub fn change_preview_setting(
     app: AppHandle,
     preview: settings::PreviewSettings,
 ) -> Result<(), String> {
-    preview.tuning.validate()?;
+    preview.validate()?;
     let mut current = settings::get_settings(&app);
     current.preview = preview;
     settings::write_settings(&app, current);

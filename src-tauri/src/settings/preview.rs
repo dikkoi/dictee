@@ -86,7 +86,9 @@ impl PreviewTuning {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, Type)]
+const VAD_PAUSE_RANGE_MS: std::ops::RangeInclusive<u32> = 500..=2000;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct PreviewSettings {
     pub enabled: bool,
@@ -97,9 +99,39 @@ pub struct PreviewSettings {
     pub tuning: PreviewTuning,
     pub preload: bool,
     pub warmup: bool,
+    pub vad_pause_ms: u32,
+}
+
+impl Default for PreviewSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            recognition: RecognitionMode::default(),
+            output: RecognitionOutput::default(),
+            profile: PreviewProfile::default(),
+            finalization: PreviewFinalization::default(),
+            tuning: PreviewTuning::default(),
+            preload: false,
+            warmup: false,
+            vad_pause_ms: 1000,
+        }
+    }
 }
 
 impl PreviewSettings {
+    pub fn validate(self) -> Result<(), String> {
+        self.tuning.validate()?;
+        if !VAD_PAUSE_RANGE_MS.contains(&self.vad_pause_ms) {
+            return Err("VAD chunking pause must be between 500 and 2000 ms".into());
+        }
+        Ok(())
+    }
+
+    pub fn vad_pause_ms(self) -> u32 {
+        self.vad_pause_ms
+            .clamp(*VAD_PAUSE_RANGE_MS.start(), *VAD_PAUSE_RANGE_MS.end())
+    }
+
     pub fn during_recording(self) -> bool {
         self.enabled
             && self.recognition != RecognitionMode::Standard
@@ -170,6 +202,14 @@ impl RecognitionOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_settings_without_a_pause_keep_the_one_second_default() {
+        let settings: PreviewSettings =
+            serde_json::from_str(r#"{"recognition":"vad_chunking"}"#).unwrap();
+        assert_eq!(settings.vad_pause_ms(), 1000);
+        assert!(settings.validate().is_ok());
+    }
 
     #[test]
     fn disabled_preview_preserves_existing_native_selection() {

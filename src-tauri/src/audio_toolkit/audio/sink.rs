@@ -18,7 +18,7 @@ pub enum VadPolicy {
     /// VAD profile with a longer post-speech tail for streaming-capable models.
     Streaming,
     /// Keep offline filtering and notify the consumer when a speech chunk closes.
-    Pauses,
+    Pauses { pause_ms: u32 },
 }
 
 /// A single VAD engine plus the two hangover-tail lengths its smoothing wrapper
@@ -58,7 +58,7 @@ impl CaptureVad {
     fn hangover_for(&self, policy: VadPolicy) -> usize {
         match policy {
             VadPolicy::Streaming => self.streaming_hangover_frames,
-            VadPolicy::Offline | VadPolicy::Disabled | VadPolicy::Pauses => {
+            VadPolicy::Offline | VadPolicy::Disabled | VadPolicy::Pauses { .. } => {
                 self.offline_hangover_frames
             }
         }
@@ -106,6 +106,7 @@ struct PauseBoundaries {
     send: AudioBoundaryCallback,
     last_cut: usize,
     quiet: usize,
+    pause_samples: usize,
 }
 
 impl PauseBoundaries {
@@ -117,15 +118,12 @@ impl PauseBoundaries {
         } else {
             self.quiet.saturating_add(input_samples)
         };
-        // Let the normal VAD hangover finish before cutting. For continuous
-        // speech prefer a shorter pause after 20 s, with a 30 s upper bound.
-        let pause = if length >= 20 * rate {
-            3 * rate / 5
-        } else {
-            rate
-        };
+        // Let the normal VAD hangover finish before cutting. Continuous
+        // speech still has a 30 s upper bound.
         // Sub-second recordings use the recorder's padded batch path.
-        if (samples >= rate && length > 0 && !kept && self.quiet >= pause) || length >= 30 * rate {
+        if (samples >= rate && length > 0 && !kept && self.quiet >= self.pause_samples)
+            || length >= 30 * rate
+        {
             (self.send)(samples);
             self.last_cut = samples;
         }
@@ -172,11 +170,13 @@ impl CaptureSink {
     }
 
     pub fn with_boundaries(mut self, send: AudioBoundaryCallback) -> Self {
-        if self.policy == VadPolicy::Pauses {
+        if let VadPolicy::Pauses { pause_ms } = self.policy {
+            log::debug!("VAD Chunking: pause={pause_ms}ms");
             self.boundaries = Some(PauseBoundaries {
                 send,
                 last_cut: 0,
                 quiet: 0,
+                pause_samples: pause_ms as usize * constants::WHISPER_SAMPLE_RATE as usize / 1000,
             });
         }
         self
