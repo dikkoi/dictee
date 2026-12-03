@@ -186,7 +186,7 @@ fn pause_boundaries_follow_delivered_audio_and_leave_the_tail_for_stop() {
 }
 
 #[test]
-fn continuous_speech_closes_a_chunk_at_thirty_seconds() {
+fn continuous_speech_waits_for_a_pause_past_thirty_seconds() {
     let (tx, rx) = mpsc::channel();
     let mut boundaries = super::PauseBoundaries {
         send: Arc::new(move |end| tx.send(end).unwrap()),
@@ -194,10 +194,15 @@ fn continuous_speech_closes_a_chunk_at_thirty_seconds() {
         quiet: 0,
         pause_samples: 16_000,
     };
-    boundaries.observe(30 * 16_000 - FRAME, FRAME, true, true);
+    let end = 65 * 16_000;
+    for samples in (FRAME..=end).step_by(FRAME) {
+        boundaries.observe(samples, FRAME, true, true);
+    }
     assert!(rx.try_recv().is_err());
-    boundaries.observe(30 * 16_000, FRAME, true, true);
-    assert_eq!(rx.try_recv().unwrap(), 30 * 16_000);
+    boundaries.observe(end, 16_000 - FRAME, false, false);
+    assert!(rx.try_recv().is_err());
+    boundaries.observe(end, FRAME, false, false);
+    assert_eq!(rx.try_recv().unwrap(), end);
 }
 
 #[test]

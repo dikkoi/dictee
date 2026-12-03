@@ -340,6 +340,16 @@ unsafe fn snapshot_clipboard() -> Result<Vec<SavedFormat>, String> {
         if format == excluded {
             continue;
         }
+        if format == ole_private || format == ole_object {
+            let name = if format == ole_object {
+                "DataObject"
+            } else {
+                "Ole Private Data"
+            };
+            return Err(format!(
+                "Cannot preserve clipboard format {name} ({format})"
+            ));
+        }
         if format == CF_ENHMETAFILE.0 as u32
             || format == CF_METAFILEPICT.0 as u32
             || format == CF_DSPENHMETAFILE.0 as u32
@@ -349,8 +359,6 @@ unsafe fn snapshot_clipboard() -> Result<Vec<SavedFormat>, String> {
             || format == CF_OWNERDISPLAY.0 as u32
             || format == CF_PALETTE.0 as u32
             || (0x0200..=0x03ff).contains(&format)
-            || format == ole_private
-            || format == ole_object
         {
             return Err(format!("Cannot preserve clipboard format {format}"));
         }

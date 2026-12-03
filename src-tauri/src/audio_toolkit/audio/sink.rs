@@ -118,12 +118,9 @@ impl PauseBoundaries {
         } else {
             self.quiet.saturating_add(input_samples)
         };
-        // Let the normal VAD hangover finish before cutting. Continuous
-        // speech still has a 30 s upper bound.
+        // Let the normal VAD hangover finish before cutting.
         // Sub-second recordings use the recorder's padded batch path.
-        if (samples >= rate && length > 0 && !kept && self.quiet >= self.pause_samples)
-            || length >= 30 * rate
-        {
+        if samples >= rate && length > 0 && !kept && self.quiet >= self.pause_samples {
             (self.send)(samples);
             self.last_cut = samples;
         }
