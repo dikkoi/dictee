@@ -1412,6 +1412,7 @@ impl TranscriptionManager {
             setup,
             text,
             model_detected_language,
+            paragraphs: false,
         })
     }
 
@@ -1464,6 +1465,7 @@ pub struct Transcription {
 struct RunOutcome {
     setup: RunSetup,
     text: String,
+    paragraphs: bool,
     /// The language the model itself detected, if it reported one.
     model_detected_language: Option<String>,
 }
@@ -1475,16 +1477,18 @@ fn finish_text(outcome: RunOutcome, settings: &AppSettings) -> String {
         setup,
         text,
         model_detected_language,
+        paragraphs,
     } = outcome;
     let output_language = setup.output_language(settings, model_detected_language);
     debug!("Output language evidence: {:?}", output_language);
     // Skip fuzzy correction if the model already got the custom words.
-    post_process_transcription_text(
+    post_process_text_layout(
         text,
         settings,
         setup.custom_words_prompted(),
         &output_language,
         &setup.languages,
+        paragraphs,
     )
 }
 
@@ -1912,6 +1916,24 @@ fn post_process_transcription_text(
     output_language: &OutputLanguageEvidence,
     supported_languages: &[String],
 ) -> String {
+    post_process_text_layout(
+        raw,
+        settings,
+        custom_words_already_prompted,
+        output_language,
+        supported_languages,
+        false,
+    )
+}
+
+fn post_process_text_layout(
+    raw: String,
+    settings: &AppSettings,
+    custom_words_already_prompted: bool,
+    output_language: &OutputLanguageEvidence,
+    supported_languages: &[String],
+    paragraphs: bool,
+) -> String {
     fail_open_text_transform(raw, |raw| {
         // Last-resort language evidence: confidence-gated detection from the
         // transcribed text itself, constrained to the model's languages. Only
@@ -1940,29 +1962,40 @@ fn post_process_transcription_text(
             None => raw,
         };
 
-        let corrected = if !settings.custom_words.is_empty() && !custom_words_already_prompted {
-            apply_custom_words(
-                &raw,
-                &settings.custom_words,
-                settings.word_correction_threshold,
-            )
-        } else {
-            raw
+        let clean = |part: &str| {
+            let corrected = if !settings.custom_words.is_empty() && !custom_words_already_prompted {
+                apply_custom_words(
+                    part,
+                    &settings.custom_words,
+                    settings.word_correction_threshold,
+                )
+            } else {
+                part.to_owned()
+            };
+
+            let without_fillers = remove_filler_words(
+                &corrected,
+                &output_language,
+                &settings.custom_filler_words,
+                settings.filler_word_removal_enabled,
+            );
+
+            let text = normalize_transcription_output(&without_fillers);
+            // Short, wordless clips often come back as just "." or "?".
+            if text.chars().any(char::is_alphanumeric) {
+                text
+            } else {
+                String::new()
+            }
         };
-
-        let without_fillers = remove_filler_words(
-            &corrected,
-            &output_language,
-            &settings.custom_filler_words,
-            settings.filler_word_removal_enabled,
-        );
-
-        let text = normalize_transcription_output(&without_fillers);
-        // Short, wordless clips often come back as just "." or "?".
-        if text.chars().any(char::is_alphanumeric) {
-            text
+        if paragraphs {
+            raw.split("\n\n")
+                .map(clean)
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n")
         } else {
-            String::new()
+            clean(&raw)
         }
     })
 }
@@ -2280,6 +2313,27 @@ mod tests {
         });
 
         assert_eq!(result, raw);
+    }
+
+    #[test]
+    fn final_vad_paragraphs_survive_dictionary_and_empty_paragraph_cleanup() {
+        let settings = AppSettings {
+            custom_words: vec!["Handy App".into()],
+            custom_filler_words: Some(vec!["um".into()]),
+            filler_word_removal_enabled: true,
+            ..Default::default()
+        };
+        let input = chunking::join_transcripts(&["I use handy", "app…", "um.", "Next."], true);
+        let evidence = OutputLanguageEvidence::UserSelected("en".into());
+        let actual =
+            post_process_text_layout(input.clone(), &settings, false, &evidence, &[], true);
+        assert_eq!(actual, "I use Handy App…\n\nNext.");
+        let flat = post_process_text_layout(input.clone(), &settings, false, &evidence, &[], false);
+        assert_eq!(
+            flat,
+            post_process_transcription_text(input, &settings, false, &evidence, &[])
+        );
+        assert!(!flat.contains('\n'));
     }
 
     #[test]

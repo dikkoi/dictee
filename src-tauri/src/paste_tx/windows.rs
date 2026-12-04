@@ -30,22 +30,25 @@ use windows::Win32::Foundation::{
 
 use super::{evaluate, send_chord, TxState, WaitDecision};
 use crate::clipboard::send_return_key;
-use crate::input::{paste_text_direct, EnigoState};
+use crate::input::EnigoState;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
 use crate::settings::{AutoSubmitKey, ClipboardHandling, PasteMethod};
 use windows::Win32::Foundation::GlobalFree;
 use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
+use windows::Win32::System::Com::{CoTaskMemFree, DATADIR_GET, FORMATETC, TYMED_HGLOBAL};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
-    OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::System::Ole::{
-    CF_BITMAP, CF_DSPBITMAP, CF_DSPENHMETAFILE, CF_DSPMETAFILEPICT, CF_DSPTEXT, CF_ENHMETAFILE,
-    CF_METAFILEPICT, CF_OWNERDISPLAY, CF_PALETTE, CF_UNICODETEXT,
+    OleGetClipboard, OleInitialize, OleUninitialize, CF_BITMAP, CF_DSPBITMAP, CF_DSPENHMETAFILE,
+    CF_DSPMETAFILEPICT, CF_DSPTEXT, CF_ENHMETAFILE, CF_LOCALE, CF_METAFILEPICT, CF_OEMTEXT,
+    CF_OWNERDISPLAY, CF_PALETTE, CF_TEXT, CF_UNICODETEXT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CopyImage, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
@@ -84,7 +87,7 @@ impl SavedFormat {
         Ok(saved)
     }
 
-    unsafe fn publish(mut self) -> Result<(), String> {
+    unsafe fn publish(&mut self) -> Result<(), String> {
         SetClipboardData(self.format, Some(HANDLE(self.handle as *mut _)))
             .map_err(|e| format!("Cannot write clipboard format {}: {e}", self.format))?;
         self.handle = 0;
@@ -108,12 +111,12 @@ impl Drop for SavedFormat {
 
 pub(super) struct WinTxShared {
     state: Mutex<TxState>,
-    text: String,
+    transcript: Mutex<Option<SavedFormat>>,
     snapshot: Mutex<Vec<SavedFormat>>,
     owner: AtomicUsize,
     fixed_delay_after: Option<Duration>,
     chord_done_at: Mutex<Option<Instant>>,
-    finished: Mutex<Option<Sender<Result<(), String>>>>,
+    finished: Mutex<Option<Sender<Result<bool, String>>>>,
     settled: Mutex<Option<Sender<Instant>>>,
     app_handle: tauri::AppHandle,
     auto_submit: bool,
@@ -158,15 +161,16 @@ fn send_auto_submit(shared: &WinTxShared) {
 /// open: the system opens it on our behalf for WM_RENDERFORMAT; every other
 /// caller has to wrap this in OpenClipboard/CloseClipboard itself.
 unsafe fn render_text(shared: &WinTxShared) -> Result<(), String> {
-    transcript_format(shared)?.publish()
+    let mut pending = shared.transcript.lock().unwrap();
+    if let Some(text) = pending.as_mut() {
+        text.publish()?;
+        *pending = None;
+    }
+    Ok(())
 }
 
-unsafe fn transcript_format(shared: &WinTxShared) -> Result<SavedFormat, String> {
-    let wide_text: Vec<u16> = shared
-        .text
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+unsafe fn transcript_format(text: &str) -> Result<SavedFormat, String> {
+    let wide_text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = std::slice::from_raw_parts(wide_text.as_ptr().cast(), wide_text.len() * 2);
     SavedFormat::from_bytes(CF_UNICODETEXT.0 as u32, bytes)
 }
@@ -182,12 +186,10 @@ unsafe extern "system" fn paste_wnd_proc(
         WM_RENDERFORMAT => {
             if !shared.is_null() {
                 let shared = &*shared;
-                if let Ok(mut st) = shared.state.lock() {
-                    st.record_receipt(Instant::now());
-                }
                 if wparam.0 as u32 == CF_UNICODETEXT.0 as u32 {
-                    if let Err(e) = render_text(shared) {
-                        error!("[clipboard-paste] {e}");
+                    match render_text(shared) {
+                        Ok(()) => shared.state.lock().unwrap().record_receipt(Instant::now()),
+                        Err(e) => error!("[clipboard-paste] delayed publication failed: {e}"),
                     }
                 }
             }
@@ -256,22 +258,22 @@ fn flush_pending() -> Result<(), String> {
     let Some(previous) = previous else {
         return Ok(());
     };
-    unsafe { settle_clipboard(&previous)? };
+    let settled = unsafe { settle_clipboard(&previous)? };
     let receipt = {
         let mut st = previous.state.lock().unwrap();
         st.cancelled = true;
-        st.any_receipt_after_injection()
+        !st.injection_failed && st.any_receipt_after_injection()
     };
-    if previous.auto_submit && receipt {
+    if previous.auto_submit && settled && receipt {
         send_auto_submit(&previous);
     }
     Ok(())
 }
 
-unsafe fn settle_clipboard(shared: &WinTxShared) -> Result<(), String> {
+unsafe fn settle_clipboard(shared: &WinTxShared) -> Result<bool, String> {
     let owner = shared.owner.load(Ordering::Acquire);
     if owner == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let hwnd = HWND(owner as *mut _);
     OpenClipboard(Some(hwnd)).map_err(|e| format!("Cannot open clipboard to restore: {e}"))?;
@@ -282,18 +284,16 @@ unsafe fn settle_clipboard(shared: &WinTxShared) -> Result<(), String> {
         && GetClipboardOwner().is_ok_and(|current| current == hwnd)
     {
         if shared.preserve_transcript {
-            transcript_format(shared).and_then(|text| {
-                EmptyClipboard().map_err(|e| e.to_string())?;
-                shared.owner.store(0, Ordering::Release);
-                text.publish()
-            })
+            // Materialize a pending promise before destroying its owner.
+            // Eager text or text already read by a consumer needs no write.
+            render_text(shared).map(|()| true)
         } else {
-            restore_snapshot(shared)
+            restore_snapshot(shared).map(|()| true)
         }
     } else {
-        Ok(())
+        Ok(false)
     };
-    if result.is_ok() {
+    if result.is_ok() || shared.preserve_transcript {
         shared.owner.store(0, Ordering::Release);
     }
     let _ = CloseClipboard();
@@ -309,7 +309,7 @@ unsafe fn restore_snapshot(shared: &WinTxShared) -> Result<(), String> {
     // EmptyClipboard and erase formats that have already been restored.
     shared.owner.store(0, Ordering::Release);
     let mut result = Ok(());
-    for saved in formats.drain(..) {
+    for mut saved in formats.drain(..) {
         if let Err(e) = saved.publish() {
             result = Err(e);
         }
@@ -317,12 +317,65 @@ unsafe fn restore_snapshot(shared: &WinTxShared) -> Result<(), String> {
     result
 }
 
+fn standard_text_format(format: u32) -> bool {
+    [CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT, CF_LOCALE]
+        .iter()
+        .any(|text| u32::from(text.0) == format)
+}
+
+/// Inspect the actual OLE representations before acquiring our Win32 lock.
+unsafe fn validate_ole_text(metadata: &[u32]) -> Result<(), String> {
+    OleInitialize(None).map_err(|e| format!("Cannot initialize OLE: {e}"))?;
+    let result = (|| {
+        let object = OleGetClipboard().map_err(|e| format!("Cannot read clipboard object: {e}"))?;
+        let formats = object
+            .EnumFormatEtc(DATADIR_GET.0 as u32)
+            .map_err(|e| format!("Cannot enumerate clipboard object: {e}"))?;
+        let mut unicode = false;
+        loop {
+            let mut item = FORMATETC::default();
+            let mut count = 0;
+            let status = formats.Next(std::slice::from_mut(&mut item), Some(&mut count));
+            let has_target = !item.ptd.is_null();
+            if has_target {
+                CoTaskMemFree(Some(item.ptd.cast()));
+            }
+            status
+                .ok()
+                .map_err(|e| format!("Cannot inspect clipboard object: {e}"))?;
+            if count == 0 {
+                break;
+            }
+            let format = u32::from(item.cfFormat);
+            if metadata.contains(&format) {
+                continue;
+            }
+            if !standard_text_format(format)
+                || item.tymed & TYMED_HGLOBAL.0 as u32 == 0
+                || has_target
+                || item.lindex != -1
+                || item.dwAspect != 1
+            {
+                return Err(format!("Cannot preserve clipboard object format {format}"));
+            }
+            unicode |= format == u32::from(CF_UNICODETEXT.0);
+        }
+        if !unicode {
+            return Err("Clipboard object does not offer restorable Unicode text".into());
+        }
+        Ok(())
+    })();
+    OleUninitialize();
+    result
+}
+
 /// Capture every restorable format before replacing any of the owner's data.
-unsafe fn snapshot_clipboard() -> Result<Vec<SavedFormat>, String> {
-    let excluded = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
-    let ole_private = RegisterClipboardFormatW(w!("Ole Private Data"));
-    let ole_object = RegisterClipboardFormatW(w!("DataObject"));
-    let mut formats = Vec::new();
+unsafe fn snapshot_clipboard(
+    ole_text: bool,
+    ole_formats: &[u32],
+    metadata: &[u32],
+) -> Result<Vec<SavedFormat>, String> {
+    let mut available = Vec::new();
     let mut format = 0u32;
     loop {
         SetLastError(ERROR_SUCCESS);
@@ -332,23 +385,25 @@ unsafe fn snapshot_clipboard() -> Result<Vec<SavedFormat>, String> {
             if error.code().is_err() {
                 return Err(format!("Cannot enumerate clipboard formats: {error}"));
             }
-            if !formats.is_empty() {
-                formats.insert(0, history_marker()?);
-            }
-            return Ok(formats);
+            break;
         }
-        if format == excluded {
+        available.push(format);
+    }
+    if available.iter().any(|format| ole_formats.contains(format)) {
+        if !ole_text || !available.contains(&u32::from(CF_UNICODETEXT.0)) {
+            return Err("Cannot safely preserve clipboard OLE object".into());
+        }
+        if let Some(format) = available
+            .iter()
+            .find(|format| !standard_text_format(**format) && !metadata.contains(format))
+        {
+            return Err(format!("Cannot preserve clipboard object format {format}"));
+        }
+    }
+    let mut formats = vec![history_marker()?];
+    for format in available {
+        if metadata.contains(&format) {
             continue;
-        }
-        if format == ole_private || format == ole_object {
-            let name = if format == ole_object {
-                "DataObject"
-            } else {
-                "Ole Private Data"
-            };
-            return Err(format!(
-                "Cannot preserve clipboard format {name} ({format})"
-            ));
         }
         if format == CF_ENHMETAFILE.0 as u32
             || format == CF_METAFILEPICT.0 as u32
@@ -388,6 +443,7 @@ unsafe fn snapshot_clipboard() -> Result<Vec<SavedFormat>, String> {
         let _ = GlobalUnlock(hg);
         formats.push(saved?);
     }
+    Ok(formats)
 }
 
 unsafe fn history_marker() -> Result<SavedFormat, String> {
@@ -398,29 +454,63 @@ unsafe fn history_marker() -> Result<SavedFormat, String> {
     SavedFormat::from_bytes(format, &1u32.to_ne_bytes())
 }
 
-enum PublishError {
-    Snapshot(String),
-    Other(String),
-}
-
-impl From<String> for PublishError {
-    fn from(error: String) -> Self {
-        Self::Other(error)
-    }
-}
-
 /// Snapshot and publication share one clipboard lock.
-unsafe fn publish(hwnd: HWND, shared: &WinTxShared) -> Result<(), PublishError> {
-    let marker = history_marker()?;
+unsafe fn publish(hwnd: HWND, shared: &WinTxShared) -> Result<(), String> {
+    let marker = (!shared.preserve_transcript)
+        .then(|| history_marker())
+        .transpose()?;
+    let mut ole_formats = [0; 2];
+    let mut metadata = Vec::new();
+    let mut validated = None;
+    if !shared.preserve_transcript {
+        ole_formats = [
+            RegisterClipboardFormatW(w!("DataObject")),
+            RegisterClipboardFormatW(w!("Ole Private Data")),
+        ];
+        metadata.extend(ole_formats);
+        metadata.extend([
+            RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
+            RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
+            RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")),
+            RegisterClipboardFormatW(w!("ClipboardHistoryItemId")),
+        ]);
+        if metadata.contains(&0) {
+            return Err("Cannot register clipboard format names".into());
+        }
+        let sequence = GetClipboardSequenceNumber();
+        if ole_formats
+            .iter()
+            .any(|format| IsClipboardFormatAvailable(*format).is_ok())
+        {
+            validate_ole_text(&metadata)?;
+            validated = Some(sequence);
+        }
+    }
     OpenClipboard(Some(hwnd)).map_err(|e| format!("OpenClipboard failed: {e}"))?;
     let result = (|| {
-        *shared.snapshot.lock().unwrap() = snapshot_clipboard().map_err(PublishError::Snapshot)?;
-        EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
-        if let Err(error) = marker.publish().and_then(|()| publish_text(shared)) {
-            if let Err(restore_error) = restore_snapshot(shared) {
-                return Err(format!("{error}; restoration failed: {restore_error}").into());
+        if let Some(sequence) = validated {
+            if sequence == 0 || sequence != GetClipboardSequenceNumber() {
+                return Err("Clipboard changed while inspecting its OLE object".into());
             }
-            return Err(error.into());
+        }
+        if !shared.preserve_transcript {
+            *shared.snapshot.lock().unwrap() =
+                snapshot_clipboard(validated.is_some(), &ole_formats, &metadata)?;
+        }
+        EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
+        if let Err(error) = marker
+            .map_or(Ok(()), |mut marker| marker.publish())
+            .and_then(|()| publish_text(shared))
+        {
+            if shared.preserve_transcript {
+                return Err(format!(
+                    "Clipboard was cleared, but writing the transcription failed: {error}"
+                ));
+            }
+            if let Err(restore_error) = restore_snapshot(shared) {
+                return Err(format!("{error}; restoration failed: {restore_error}"));
+            }
+            return Err(error);
         }
         shared.owner.store(hwnd.0 as usize, Ordering::Release);
         Ok(())
@@ -495,30 +585,30 @@ fn on_timer(shared: &WinTxShared) {
             // The target may still hold the clipboard open. Try on the next tick.
             return;
         }
-        error!("[clipboard-paste] {e}");
+        error!("[clipboard-paste] clipboard settlement failed: {e}");
         if shared.fixed_delay_after.is_none() {
             notices::raise_without_overlay(
                 &shared.app_handle,
-                Notice::new(NoticeCode::PasteFailed, NoticeSource::Dictation),
+                Notice::new(NoticeCode::PasteFailed, NoticeSource::Dictation)
+                    .with_detail(e.clone()),
             );
         }
     }
 
-    if ownership_lost {
+    if ownership_lost || matches!(&result, Ok(false)) {
         info!("[reliable-paste] settling: clipboard ownership lost");
-    } else if shared.fixed_delay_after.is_some() {
-        info!("[clipboard-paste] settled after configured delay");
-    } else if receipt {
-        info!("[reliable-paste] settling: reads went quiet");
-    } else if injection_failed {
-        info!("[reliable-paste] settling: chord injection failed, restoring quickly");
-    } else {
-        info!("[reliable-paste] settling: no read within timeout, restoring anyway");
+    } else if matches!(&result, Ok(true)) {
+        let disposition = if shared.preserve_transcript {
+            "kept transcription"
+        } else {
+            "restored previous contents"
+        };
+        info!("[clipboard-paste] {disposition}; read_after_shortcut={receipt}; shortcut_failed={injection_failed}");
     }
 
     // Auto-submit only once the target demonstrably read the transcript;
     // pressing Enter after an unconfirmed paste could submit stale content.
-    if shared.auto_submit && receipt {
+    if shared.auto_submit && receipt && !injection_failed && matches!(&result, Ok(true)) {
         send_auto_submit(shared);
     }
     if let Some(finished) = shared.finished.lock().unwrap().take() {
@@ -552,19 +642,19 @@ unsafe fn destroy_window_and_shared(hwnd: HWND) {
     }
 }
 
-fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), PublishError>>) {
+fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), String>>) {
     unsafe {
         // Settle any previous transaction first so the snapshot captures the
         // user's original clipboard, not the previous transcript.
         if let Err(e) = flush_pending() {
-            let _ = ready.send(Err(e.into()));
+            let _ = ready.send(Err(e));
             return;
         }
 
         let hinstance = match GetModuleHandleW(PCWSTR::null()) {
             Ok(hmodule) => HINSTANCE(hmodule.0),
             Err(e) => {
-                let _ = ready.send(Err(format!("GetModuleHandle failed: {e}").into()));
+                let _ = ready.send(Err(format!("GetModuleHandle failed: {e}")));
                 return;
             }
         };
@@ -586,7 +676,7 @@ fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), PublishError>>
         ) {
             Ok(hwnd) => hwnd,
             Err(e) => {
-                let _ = ready.send(Err(format!("CreateWindowEx failed: {e}").into()));
+                let _ = ready.send(Err(format!("CreateWindowEx failed: {e}")));
                 return;
             }
         };
@@ -598,9 +688,7 @@ fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), PublishError>>
 
         if SetTimer(Some(hwnd), TIMER_ID, TIMER_INTERVAL_MS, None) == 0 {
             destroy_window_and_shared(hwnd);
-            let _ = ready.send(Err(PublishError::Other(
-                "Cannot start the clipboard restore timer".into(),
-            )));
+            let _ = ready.send(Err("Cannot start the clipboard restore timer".into()));
             return;
         }
         if let Err(e) = publish(hwnd, &shared) {
@@ -638,7 +726,7 @@ pub(crate) fn run(
     let (finished_tx, finished_rx) = std::sync::mpsc::channel();
     let shared = Arc::new(WinTxShared {
         state: Mutex::new(TxState::new()),
-        text: text.to_string(),
+        transcript: Mutex::new(Some(unsafe { transcript_format(text)? })),
         snapshot: Mutex::new(Vec::new()),
         owner: AtomicUsize::new(0),
         fixed_delay_after: fixed_delays.map(|(_, after)| after),
@@ -659,21 +747,7 @@ pub(crate) fn run(
     // why it could not) before injecting the chord.
     match ready_rx.recv() {
         Ok(Ok(())) => {}
-        Ok(Err(PublishError::Snapshot(error))) if !shared.preserve_transcript => {
-            // Snapshot failed before EmptyClipboard and before any paste chord.
-            // Direct input leaves the original formats in their owner's care.
-            info!("[clipboard-paste] {error}; using direct text input");
-            paste_text_direct(enigo, text)
-                .map_err(|direct_error| format!("{error}; {direct_error}"))?;
-            if auto_submit {
-                submit_after_insert(enigo, auto_submit_key);
-            }
-            if let Some(settled) = shared.settled.lock().unwrap().take() {
-                let _ = settled.send(Instant::now());
-            }
-            return Ok(());
-        }
-        Ok(Err(PublishError::Snapshot(error) | PublishError::Other(error))) => return Err(error),
+        Ok(Err(error)) => return Err(error),
         Err(_) => return Err("reliable paste worker died before publishing".to_string()),
     }
     if let Some((before, _)) = fixed_delays {
@@ -708,8 +782,8 @@ pub(crate) fn run(
             .recv_timeout(after.saturating_add(Duration::from_secs(2)))
             .map_err(|_| "Clipboard restoration did not finish in time".to_string())?;
         result?;
-        restored?;
-        if auto_submit {
+        let still_owned = restored?;
+        if auto_submit && still_owned {
             submit_after_insert(enigo, auto_submit_key);
         }
         return Ok(());

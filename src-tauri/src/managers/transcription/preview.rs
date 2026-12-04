@@ -309,6 +309,7 @@ impl<'a> Preview<'a> {
             setup: self.setup,
             text,
             model_detected_language: tail.language,
+            paragraphs: false,
         }))
     }
 

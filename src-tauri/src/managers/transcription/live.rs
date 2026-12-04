@@ -217,6 +217,7 @@ impl<'a> LiveSession<'a> {
                         setup: *setup,
                         text,
                         model_detected_language,
+                        paragraphs: false,
                     }
                 }))
             }
@@ -275,6 +276,7 @@ fn finish_chunks(
                 setup,
                 text,
                 model_detected_language,
+                paragraphs,
             }))
         }
         Err(EngineError::Cancelled) => Err(EngineError::Cancelled),
