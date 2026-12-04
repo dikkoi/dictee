@@ -1233,20 +1233,12 @@ impl TranscriptionManager {
         let language = outcome
             .setup
             .spoken_language(outcome.model_detected_language.as_deref());
-        let mut final_result = finish_text(outcome, &settings);
-        use crate::settings::ParagraphLayout;
-        if settings.preview.paragraph_layout != ParagraphLayout::Current {
-            let formatting_started = Instant::now();
-            final_result = paragraphs::format(
-                &final_result,
-                settings.preview.paragraph_target() as usize,
-                settings.preview.paragraph_layout == ParagraphLayout::Global,
-            );
-            debug!(
-                "Dictation paragraph formatting took {:.2} ms",
-                formatting_started.elapsed().as_secs_f64() * 1000.0
-            );
-        }
+        let legacy_boundaries = outcome.paragraphs;
+        let final_result = apply_paragraph_layout(
+            finish_text(outcome, &settings),
+            settings.preview,
+            legacy_boundaries,
+        );
 
         let translation_note = if settings.translate_to_english {
             " (translated)"
@@ -1504,6 +1496,30 @@ fn finish_text(outcome: RunOutcome, settings: &AppSettings) -> String {
         &setup.languages,
         paragraphs,
     )
+}
+
+fn apply_paragraph_layout(
+    text: String,
+    preview: crate::settings::PreviewSettings,
+    legacy_boundaries: bool,
+) -> String {
+    use crate::settings::ParagraphLayout;
+    let separator = preview.paragraph_separator.text();
+    if preview.paragraph_layout == ParagraphLayout::Current {
+        if legacy_boundaries && separator != "\n" {
+            return text.replace('\n', separator);
+        }
+        return text;
+    }
+    let started = Instant::now();
+    let formatted = paragraphs::format(
+        &text,
+        preview.paragraph_target() as usize,
+        preview.paragraph_layout == ParagraphLayout::Global,
+        separator,
+    );
+    debug!("Paragraph formatting took {:.2} ms", started.elapsed().as_secs_f64() * 1000.0);
+    formatted
 }
 
 /// How every run of one transcription (each chunk, or a whole clip) is

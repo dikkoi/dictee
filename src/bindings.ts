@@ -1108,6 +1108,8 @@ export type PreviewSettings = {
     profile: PreviewProfile; tuning: PreviewTuning; preload: boolean; warmup: boolean;
     finalization: "full_quality" | "reuse_preview" | "adaptive"; vad_pause_ms: number; vad_paragraphs: boolean;
     paragraph_layout: "current" | "sequential" | "global"; paragraph_target: number;
+    paragraph_separator: "new_line" | "blank_line" | "ellipsis" | "space" | "dash" | "divider";
+    paragraph_layout_on_retry: boolean;
 };
 export type AppSettings = { 
 preview?: PreviewSettings;

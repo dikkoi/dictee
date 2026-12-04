@@ -14,6 +14,15 @@ const defaultTuning: PreviewTuning = {
   unstable_edge_ms: 500,
 };
 
+const paragraphSeparators: Record<PreviewSettings["paragraph_separator"], string> = {
+  new_line: "\n",
+  blank_line: "\n\n",
+  ellipsis: " … ",
+  space: " ",
+  dash: " — ",
+  divider: "\n• • •\n",
+};
+
 const defaults: PreviewSettings = {
   enabled: false,
   recognition: "auto",
@@ -27,6 +36,8 @@ const defaults: PreviewSettings = {
   vad_paragraphs: false,
   paragraph_layout: "current",
   paragraph_target: 300,
+  paragraph_separator: "new_line",
+  paragraph_layout_on_retry: false,
 };
 
 const numbers: [keyof PreviewTuning, string, number, number, number][] = [
@@ -278,6 +289,12 @@ function PreviewForm({
             <option value="global">{t("settings.advanced.paragraphGlobal")}</option>
           </select>
         </label>
+        <ul className="list-disc space-y-1 pl-5 text-sm opacity-80">
+          <li>{t("settings.advanced.paragraphCurrentDescription")}</li>
+          <li>{t("settings.advanced.paragraphSequentialDescription")}</li>
+          <li>{t("settings.advanced.paragraphGlobalDescription")}</li>
+        </ul>
+        <p className="text-sm opacity-80">{t("settings.advanced.paragraphLayoutExample")}</p>
         {draft.paragraph_layout !== "current" && (
           <Slider
             label={t("settings.advanced.paragraphTarget")}
@@ -291,6 +308,44 @@ function PreviewForm({
             onReset={() => setDraft({ ...draft, paragraph_target: defaults.paragraph_target })}
           />
         )}
+        <label className="grid gap-1">
+          {t("settings.advanced.paragraphSeparator")}
+          <select
+            className={field}
+            value={draft.paragraph_separator}
+            onChange={(event) =>
+              setDraft({
+                ...draft,
+                paragraph_separator: event.target.value as PreviewSettings["paragraph_separator"],
+              })
+            }
+          >
+            <option value="new_line">{t("settings.advanced.paragraphNewLine")}</option>
+            <option value="blank_line">{t("settings.advanced.paragraphBlankLine")}</option>
+            <option value="ellipsis">{t("settings.advanced.paragraphEllipsis")}</option>
+            <option value="space">{t("settings.advanced.paragraphSpace")}</option>
+            <option value="dash">{t("settings.advanced.paragraphDash")}</option>
+            <option value="divider">{t("settings.advanced.paragraphDivider")}</option>
+          </select>
+          <span className="whitespace-pre-wrap rounded border border-current/15 px-2 py-1 text-sm">
+            {t("settings.advanced.paragraphFirstExample")}
+            {paragraphSeparators[draft.paragraph_separator]}
+            {t("settings.advanced.paragraphSecondExample")}
+          </span>
+        </label>
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={draft.paragraph_layout_on_retry}
+            onChange={(event) =>
+              setDraft({ ...draft, paragraph_layout_on_retry: event.target.checked })
+            }
+          />
+          {t("settings.advanced.paragraphLayoutOnRetry")}
+        </label>
+        <p className="text-sm opacity-80">
+          {t("settings.advanced.paragraphLayoutOnRetryDescription")}
+        </p>
         {draft.enabled && (
           <details
             className="space-y-3"

@@ -7,12 +7,13 @@ use std::time::Instant;
 use transcribe_cpp::Transcript;
 
 use super::{
-    agreed_language, engine_error, post_process_transcription_text, real_time_factor, BatchContext,
-    Transcription, TranscriptionManager,
+    agreed_language, apply_paragraph_layout, engine_error, post_process_transcription_text,
+    real_time_factor, BatchContext, Transcription, TranscriptionManager,
 };
-use crate::audio_toolkit::chunking::Chunker;
+use crate::audio_toolkit::chunking::{join_transcripts, Chunker};
 use crate::engine_supervisor::EngineError;
 use crate::managers::audio::create_detector;
+use crate::settings::ParagraphLayout;
 
 /// Tries per chunk when a dictation's cancel interrupts it.
 const MAX_CHUNK_ATTEMPTS: usize = 3;
@@ -39,6 +40,7 @@ impl TranscriptionManager {
         &self,
         audio: Vec<f32>,
         control: &dyn ChunkControl,
+        retry: bool,
     ) -> Result<Option<Transcription>> {
         let started = Instant::now();
         let total = audio.len();
@@ -130,8 +132,21 @@ impl TranscriptionManager {
             elapsed_secs,
             real_time_factor(audio_secs, elapsed_secs)
         );
+        let preview = settings.preview;
+        let text = if retry && preview.paragraph_layout_on_retry {
+            let legacy_boundaries = preview.paragraph_layout == ParagraphLayout::Current
+                && preview.vad_paragraphs
+                && preview.vad_chunking(settings.vad_enabled);
+            apply_paragraph_layout(
+                join_transcripts(&paragraphs, legacy_boundaries),
+                preview,
+                legacy_boundaries,
+            )
+        } else {
+            paragraphs.join("\n\n")
+        };
         Ok(Some(Transcription {
-            text: paragraphs.join("\n\n"),
+            text,
             language: Some(language),
         }))
     }

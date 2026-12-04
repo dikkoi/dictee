@@ -97,6 +97,31 @@ pub enum ParagraphLayout {
     Global,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ParagraphSeparator {
+    #[default]
+    NewLine,
+    BlankLine,
+    Ellipsis,
+    Space,
+    Dash,
+    Divider,
+}
+
+impl ParagraphSeparator {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::NewLine => "\n",
+            Self::BlankLine => "\n\n",
+            Self::Ellipsis => " … ",
+            Self::Space => " ",
+            Self::Dash => " — ",
+            Self::Divider => "\n• • •\n",
+        }
+    }
+}
+
 const DEFAULT_PARAGRAPH_TARGET: u32 = 300;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
@@ -114,6 +139,8 @@ pub struct PreviewSettings {
     pub vad_paragraphs: bool,
     pub paragraph_layout: ParagraphLayout,
     pub paragraph_target: u32,
+    pub paragraph_separator: ParagraphSeparator,
+    pub paragraph_layout_on_retry: bool,
 }
 
 impl Default for PreviewSettings {
@@ -131,6 +158,8 @@ impl Default for PreviewSettings {
             vad_paragraphs: false,
             paragraph_layout: ParagraphLayout::Current,
             paragraph_target: DEFAULT_PARAGRAPH_TARGET,
+            paragraph_separator: ParagraphSeparator::default(),
+            paragraph_layout_on_retry: false,
         }
     }
 }

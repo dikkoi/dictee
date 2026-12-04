@@ -36,7 +36,7 @@ fn ends_sentence(word: &str) -> bool {
     )
 }
 
-fn format_line(line: &str, target: usize, global: bool, result: &mut String) {
+fn format_line(line: &str, target: usize, global: bool, separator: &str, result: &mut String) {
     let mut breaks = vec![Break {
         start: 0,
         end: 0,
@@ -105,19 +105,19 @@ fn format_line(line: &str, target: usize, global: bool, result: &mut String) {
         let to = next[from];
         result.push_str(&line[breaks[from].end..breaks[to].start]);
         if to < last {
-            result.push('\n');
+            result.push_str(separator);
         }
         from = to;
     }
 }
 
-pub(super) fn format(text: &str, target: usize, global: bool) -> String {
+pub(super) fn format(text: &str, target: usize, global: bool, separator: &str) -> String {
     let mut result = String::with_capacity(text.len());
     for (index, line) in text.split('\n').enumerate() {
         if index > 0 {
             result.push('\n');
         }
-        format_line(line, target, global, &mut result);
+        format_line(line, target, global, separator, &mut result);
     }
     result
 }
@@ -131,7 +131,7 @@ mod tests {
         let first = "Первое предложение. ".repeat(12);
         let second = "Второе предложение. ".repeat(15);
         let text = format!("{first}{second}Вот.");
-        let global = format(&text, 300, true);
+        let global = format(&text, 300, true, "\n");
         assert_eq!(global.lines().count(), 2);
         assert!(global.lines().all(|line| line.chars().count() > 120));
         assert_eq!(global.replace('\n', " "), text);
@@ -141,9 +141,22 @@ mod tests {
     fn keeps_explicit_lines_and_indivisible_sentence_content() {
         let text = "См. версию v4.2 у А. Иванова. Число равно 3,14!\n\n- Первый\n- Второй";
         assert_eq!(
-            format(text, 5, false),
+            format(text, 5, false, "\n"),
             text.replace("Иванова. Число", "Иванова.\nЧисло")
         );
-        assert_eq!(format("", 300, true), "");
+        assert_eq!(format("", 300, true, "\n"), "");
+    }
+
+    #[test]
+    fn a_custom_separator_only_changes_new_boundaries() {
+        let text = "Первое. Второе.\nУже есть новая строка.";
+        assert_eq!(
+            format(text, 7, false, " … "),
+            "Первое. … Второе.\nУже есть новая строка."
+        );
+        assert_eq!(
+            format(text, 7, false, "\n\n"),
+            "Первое.\n\nВторое.\nУже есть новая строка."
+        );
     }
 }
