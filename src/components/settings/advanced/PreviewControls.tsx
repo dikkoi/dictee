@@ -25,6 +25,8 @@ const defaults: PreviewSettings = {
   warmup: false,
   vad_pause_ms: 1000,
   vad_paragraphs: false,
+  paragraph_layout: "current",
+  paragraph_target: 300,
 };
 
 const numbers: [keyof PreviewTuning, string, number, number, number][] = [
@@ -246,7 +248,7 @@ function PreviewForm({
             )}
           </p>
         )}
-        {draft.enabled && vadChunking && (
+        {draft.enabled && vadChunking && draft.paragraph_layout === "current" && (
           <label className="flex items-center gap-2">
             <input
               type="checkbox"
@@ -258,6 +260,36 @@ function PreviewForm({
             />
             {t("settings.advanced.vadParagraphs")}
           </label>
+        )}
+        <label className="grid gap-1">
+          {t("settings.advanced.paragraphLayout")}
+          <select
+            className={field}
+            value={draft.paragraph_layout}
+            onChange={(event) =>
+              setDraft({
+                ...draft,
+                paragraph_layout: event.target.value as PreviewSettings["paragraph_layout"],
+              })
+            }
+          >
+            <option value="current">{t("settings.advanced.paragraphCurrent")}</option>
+            <option value="sequential">{t("settings.advanced.paragraphSequential")}</option>
+            <option value="global">{t("settings.advanced.paragraphGlobal")}</option>
+          </select>
+        </label>
+        {draft.paragraph_layout !== "current" && (
+          <Slider
+            label={t("settings.advanced.paragraphTarget")}
+            description={t("settings.advanced.paragraphTargetDescription")}
+            value={draft.paragraph_target}
+            onChange={(value) => setDraft({ ...draft, paragraph_target: value })}
+            min={120}
+            max={1000}
+            step={10}
+            grouped
+            onReset={() => setDraft({ ...draft, paragraph_target: defaults.paragraph_target })}
+          />
         )}
         {draft.enabled && (
           <details

@@ -37,6 +37,7 @@ use transcribe_cpp::{Backend, RunOptions, Task, Transcript};
 
 mod chunked;
 mod dictation_perf;
+mod paragraphs;
 pub(crate) use dictation_perf::DictationPerf;
 use dictation_perf::{DecodeWork, LivePerf};
 mod job;
@@ -1232,7 +1233,20 @@ impl TranscriptionManager {
         let language = outcome
             .setup
             .spoken_language(outcome.model_detected_language.as_deref());
-        let final_result = finish_text(outcome, &settings);
+        let mut final_result = finish_text(outcome, &settings);
+        use crate::settings::ParagraphLayout;
+        if settings.preview.paragraph_layout != ParagraphLayout::Current {
+            let formatting_started = Instant::now();
+            final_result = paragraphs::format(
+                &final_result,
+                settings.preview.paragraph_target() as usize,
+                settings.preview.paragraph_layout == ParagraphLayout::Global,
+            );
+            debug!(
+                "Dictation paragraph formatting took {:.2} ms",
+                formatting_started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
 
         let translation_note = if settings.translate_to_english {
             " (translated)"

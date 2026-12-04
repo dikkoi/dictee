@@ -73,7 +73,8 @@ impl<'a> LiveSession<'a> {
         let settings = get_settings(&tm.app_handle);
         let plan = tm.language_plan(&settings, model_id, info);
         let visible = !preview.enabled || preview.output.shows_preview();
-        let paragraphs = preview.vad_paragraphs;
+        let paragraphs = preview.vad_paragraphs
+            && preview.paragraph_layout == crate::settings::ParagraphLayout::Current;
         let preview = pseudo.then(|| {
             let setup = tm.setup_for(info, &settings, &plan, &[]);
             let script = PreviewScript::new(

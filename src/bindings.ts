@@ -1107,6 +1107,7 @@ export type PreviewSettings = {
     enabled: boolean; recognition: RecognitionMode; output: RecognitionOutput;
     profile: PreviewProfile; tuning: PreviewTuning; preload: boolean; warmup: boolean;
     finalization: "full_quality" | "reuse_preview" | "adaptive"; vad_pause_ms: number; vad_paragraphs: boolean;
+    paragraph_layout: "current" | "sequential" | "global"; paragraph_target: number;
 };
 export type AppSettings = { 
 preview?: PreviewSettings;

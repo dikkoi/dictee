@@ -88,6 +88,17 @@ impl PreviewTuning {
 
 const VAD_PAUSE_RANGE_MS: std::ops::RangeInclusive<u32> = 500..=2000;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ParagraphLayout {
+    #[default]
+    Current,
+    Sequential,
+    Global,
+}
+
+const DEFAULT_PARAGRAPH_TARGET: u32 = 300;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct PreviewSettings {
@@ -101,6 +112,8 @@ pub struct PreviewSettings {
     pub warmup: bool,
     pub vad_pause_ms: u32,
     pub vad_paragraphs: bool,
+    pub paragraph_layout: ParagraphLayout,
+    pub paragraph_target: u32,
 }
 
 impl Default for PreviewSettings {
@@ -116,11 +129,20 @@ impl Default for PreviewSettings {
             warmup: false,
             vad_pause_ms: 1000,
             vad_paragraphs: false,
+            paragraph_layout: ParagraphLayout::Current,
+            paragraph_target: DEFAULT_PARAGRAPH_TARGET,
         }
     }
 }
 
 impl PreviewSettings {
+    pub fn paragraph_target(self) -> u32 {
+        (120..=1000)
+            .contains(&self.paragraph_target)
+            .then_some(self.paragraph_target)
+            .unwrap_or(DEFAULT_PARAGRAPH_TARGET)
+    }
+
     pub fn validate(self) -> Result<(), String> {
         self.tuning.validate()?;
         if !VAD_PAUSE_RANGE_MS.contains(&self.vad_pause_ms) {

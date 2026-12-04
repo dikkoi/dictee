@@ -467,6 +467,12 @@
     },
     "advanced": {
       "vadParagraphs": "Перенос строки после паузы в конце предложения",
+      "paragraphLayout": "Оформление текста диктовки",
+      "paragraphCurrent": "Как сейчас",
+      "paragraphSequential": "Последовательно",
+      "paragraphGlobal": "По всему тексту",
+      "paragraphTarget": "Желаемая длина абзаца в символах",
+      "paragraphTargetDescription": "Мягкий ориентир. Переносы ставятся на границах предложений.",
       "groups": {
         "app": "Приложение",
         "output": "Вывод",

@@ -467,6 +467,12 @@
     },
     "advanced": {
       "vadParagraphs": "Start a new line after a sentence-ending pause",
+      "paragraphLayout": "Dictation paragraph layout",
+      "paragraphCurrent": "Current behavior",
+      "paragraphSequential": "Sequential",
+      "paragraphGlobal": "Whole transcript",
+      "paragraphTarget": "Target paragraph length in characters",
+      "paragraphTargetDescription": "An approximate length. Line breaks follow sentence endings.",
       "groups": {
         "app": "App",
         "output": "Output",

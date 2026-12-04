@@ -642,7 +642,9 @@ fn default_vad_enabled() -> bool {
 }
 
 mod preview;
-pub use preview::{PreviewFinalization, PreviewProfile, PreviewSettings, PreviewTuning};
+pub use preview::{
+    ParagraphLayout, PreviewFinalization, PreviewProfile, PreviewSettings, PreviewTuning,
+};
 
 fn default_long_form_chunking() -> bool {
     true
