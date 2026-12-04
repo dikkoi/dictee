@@ -569,10 +569,13 @@
       },
       "clipboardHandling": {
         "title": "Clipboard Handling",
+        "windowsDescription": "Preserving restores the previous clipboard item. Copying leaves the dictation in Ctrl+V and allows it in Win+V. Clearing leaves Ctrl+V empty. Keeping without history leaves the text in Ctrl+V. Both new options replace the active item and exclude the dictation from Win+V.",
         "description": "Don't Modify Clipboard preserves your current clipboard contents after transcription. Copy to Clipboard leaves the transcription result in your clipboard after pasting.",
         "options": {
           "dontModify": "Don't Modify Clipboard",
-          "copyToClipboard": "Copy to Clipboard"
+          "copyToClipboard": "Copy to Clipboard",
+          "clearAfterPaste": "Clear after paste",
+          "keepWithoutHistory": "Keep without history"
         }
       },
       "autoSubmit": {

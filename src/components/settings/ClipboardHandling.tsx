@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Dropdown } from "../ui/Dropdown";
 import { SettingContainer } from "../ui/SettingContainer";
 import { useSettings } from "../../hooks/useSettings";
+import { useOsType } from "../../hooks/useOsType";
 import type { ClipboardHandling } from "@/bindings";
 
 interface ClipboardHandlingProps {
@@ -14,6 +15,7 @@ export const ClipboardHandlingSetting: React.FC<ClipboardHandlingProps> =
   React.memo(({ descriptionMode = "tooltip", grouped = false }) => {
     const { t } = useTranslation();
     const { getSetting, updateSetting, isUpdating } = useSettings();
+    const windows = useOsType() === "windows";
 
     const clipboardHandlingOptions = [
       {
@@ -25,6 +27,12 @@ export const ClipboardHandlingSetting: React.FC<ClipboardHandlingProps> =
         label: t("settings.advanced.clipboardHandling.options.copyToClipboard"),
       },
     ];
+    if (windows) {
+      clipboardHandlingOptions.push(
+        { value: "clear_after_paste", label: t("settings.advanced.clipboardHandling.options.clearAfterPaste") },
+        { value: "keep_without_history", label: t("settings.advanced.clipboardHandling.options.keepWithoutHistory") },
+      );
+    }
 
     const selectedHandling = (getSetting("clipboard_handling") ||
       "dont_modify") as ClipboardHandling;
@@ -32,7 +40,9 @@ export const ClipboardHandlingSetting: React.FC<ClipboardHandlingProps> =
     return (
       <SettingContainer
         title={t("settings.advanced.clipboardHandling.title")}
-        description={t("settings.advanced.clipboardHandling.description")}
+        description={t(windows
+          ? "settings.advanced.clipboardHandling.windowsDescription"
+          : "settings.advanced.clipboardHandling.description")}
         descriptionMode={descriptionMode}
         grouped={grouped}
       >

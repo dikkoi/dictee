@@ -121,9 +121,7 @@ pub(super) struct WinTxShared {
     app_handle: tauri::AppHandle,
     auto_submit: bool,
     auto_submit_key: AutoSubmitKey,
-    /// ClipboardHandling::CopyToClipboard — settle by leaving the transcript
-    /// on the clipboard as plain text instead of restoring the snapshot.
-    preserve_transcript: bool,
+    clipboard_handling: ClipboardHandling,
 }
 
 /// The transaction currently holding the clipboard, if any. A new
@@ -283,17 +281,33 @@ unsafe fn settle_clipboard(shared: &WinTxShared) -> Result<bool, String> {
     let result = if shared.owner.load(Ordering::Acquire) == owner
         && GetClipboardOwner().is_ok_and(|current| current == hwnd)
     {
-        if shared.preserve_transcript {
-            // Materialize a pending promise before destroying its owner.
-            // Eager text or text already read by a consumer needs no write.
-            render_text(shared).map(|()| true)
-        } else {
-            restore_snapshot(shared).map(|()| true)
+        match shared.clipboard_handling {
+            ClipboardHandling::DontModify => restore_snapshot(shared).map(|()| true),
+            ClipboardHandling::CopyToClipboard | ClipboardHandling::KeepWithoutHistory => {
+                render_text(shared).map(|()| true)
+            }
+            ClipboardHandling::ClearAfterPaste => {
+                // The Arc allocation identifies this operation independently of its HWND.
+                let pending = PENDING.lock().unwrap();
+                if pending
+                    .as_ref()
+                    .is_some_and(|tx| std::ptr::eq(Arc::as_ptr(tx), shared))
+                {
+                    EmptyClipboard().map(|()| true).map_err(|e| e.to_string())
+                } else {
+                    Ok(false)
+                }
+            }
         }
     } else {
         Ok(false)
     };
-    if result.is_ok() || shared.preserve_transcript {
+    if result.is_ok()
+        || matches!(
+            shared.clipboard_handling,
+            ClipboardHandling::CopyToClipboard | ClipboardHandling::KeepWithoutHistory
+        )
+    {
         shared.owner.store(0, Ordering::Release);
     }
     let _ = CloseClipboard();
@@ -456,13 +470,14 @@ unsafe fn history_marker() -> Result<SavedFormat, String> {
 
 /// Snapshot and publication share one clipboard lock.
 unsafe fn publish(hwnd: HWND, shared: &WinTxShared) -> Result<(), String> {
-    let marker = (!shared.preserve_transcript)
+    let snapshot = shared.clipboard_handling == ClipboardHandling::DontModify;
+    let marker = (shared.clipboard_handling != ClipboardHandling::CopyToClipboard)
         .then(|| history_marker())
         .transpose()?;
     let mut ole_formats = [0; 2];
     let mut metadata = Vec::new();
     let mut validated = None;
-    if !shared.preserve_transcript {
+    if snapshot {
         ole_formats = [
             RegisterClipboardFormatW(w!("DataObject")),
             RegisterClipboardFormatW(w!("Ole Private Data")),
@@ -493,7 +508,7 @@ unsafe fn publish(hwnd: HWND, shared: &WinTxShared) -> Result<(), String> {
                 return Err("Clipboard changed while inspecting its OLE object".into());
             }
         }
-        if !shared.preserve_transcript {
+        if snapshot {
             *shared.snapshot.lock().unwrap() =
                 snapshot_clipboard(validated.is_some(), &ole_formats, &metadata)?;
         }
@@ -502,7 +517,7 @@ unsafe fn publish(hwnd: HWND, shared: &WinTxShared) -> Result<(), String> {
             .map_or(Ok(()), |mut marker| marker.publish())
             .and_then(|()| publish_text(shared))
         {
-            if shared.preserve_transcript {
+            if !snapshot {
                 return Err(format!(
                     "Clipboard was cleared, but writing the transcription failed: {error}"
                 ));
@@ -598,15 +613,29 @@ fn on_timer(shared: &WinTxShared) {
     if ownership_lost || matches!(&result, Ok(false)) {
         info!("[reliable-paste] settling: clipboard ownership lost");
     } else if matches!(&result, Ok(true)) {
-        let disposition = if shared.preserve_transcript {
-            "kept transcription"
-        } else {
-            "restored previous contents"
+        let disposition = match shared.clipboard_handling {
+            ClipboardHandling::DontModify => "restored previous contents",
+            ClipboardHandling::ClearAfterPaste => "cleared temporary transcription",
+            ClipboardHandling::CopyToClipboard | ClipboardHandling::KeepWithoutHistory => {
+                "kept transcription"
+            }
         };
         info!("[clipboard-paste] {disposition}; read_after_shortcut={receipt}; shortcut_failed={injection_failed}");
     }
 
-    // Auto-submit only once the target demonstrably read the transcript;
+    if shared.clipboard_handling == ClipboardHandling::ClearAfterPaste
+        && matches!(&result, Ok(true))
+        && !receipt
+        && !injection_failed
+    {
+        notices::raise_without_overlay(
+            &shared.app_handle,
+            Notice::new(NoticeCode::PasteFailed, NoticeSource::Dictation)
+                .with_detail("No clipboard read was observed after the paste shortcut".to_owned()),
+        );
+    }
+
+    // Auto-submit only when a clipboard read request was observed;
     // pressing Enter after an unconfirmed paste could submit stale content.
     if shared.auto_submit && receipt && !injection_failed && matches!(&result, Ok(true)) {
         send_auto_submit(shared);
@@ -736,7 +765,7 @@ pub(crate) fn run(
         app_handle: app_handle.clone(),
         auto_submit,
         auto_submit_key,
-        preserve_transcript: clipboard_handling == ClipboardHandling::CopyToClipboard,
+        clipboard_handling,
     });
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();

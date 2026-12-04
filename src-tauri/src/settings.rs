@@ -191,6 +191,8 @@ pub enum ClipboardHandling {
     #[default]
     DontModify,
     CopyToClipboard,
+    ClearAfterPaste,
+    KeepWithoutHistory,
 }
 
 /// Script applied to Mandarin and Cantonese output. Traditional carries its region

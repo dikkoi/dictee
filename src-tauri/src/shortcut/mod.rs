@@ -1065,6 +1065,10 @@ pub fn change_clipboard_handling_setting(app: AppHandle, handling: String) -> Re
     let parsed = match handling.as_str() {
         "dont_modify" => ClipboardHandling::DontModify,
         "copy_to_clipboard" => ClipboardHandling::CopyToClipboard,
+        #[cfg(target_os = "windows")]
+        "clear_after_paste" => ClipboardHandling::ClearAfterPaste,
+        #[cfg(target_os = "windows")]
+        "keep_without_history" => ClipboardHandling::KeepWithoutHistory,
         other => {
             warn!(
                 "Invalid clipboard handling '{}', defaulting to dont_modify",
