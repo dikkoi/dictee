@@ -1989,11 +1989,11 @@ fn post_process_text_layout(
             }
         };
         if paragraphs {
-            raw.split("\n\n")
+            raw.split('\n')
                 .map(clean)
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
-                .join("\n\n")
+                .join("\n")
         } else {
             clean(&raw)
         }
@@ -2327,7 +2327,7 @@ mod tests {
         let evidence = OutputLanguageEvidence::UserSelected("en".into());
         let actual =
             post_process_text_layout(input.clone(), &settings, false, &evidence, &[], true);
-        assert_eq!(actual, "I use Handy App…\n\nNext.");
+        assert_eq!(actual, "I use Handy App…\nNext.");
         let flat = post_process_text_layout(input.clone(), &settings, false, &evidence, &[], false);
         assert_eq!(
             flat,

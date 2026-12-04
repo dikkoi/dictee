@@ -466,7 +466,7 @@
       }
     },
     "advanced": {
-      "vadParagraphs": "Start a new paragraph after a sentence-ending pause",
+      "vadParagraphs": "Start a new line after a sentence-ending pause",
       "groups": {
         "app": "App",
         "output": "Output",

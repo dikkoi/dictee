@@ -360,7 +360,7 @@ pub fn join_transcripts<S: AsRef<str>>(texts: &[S], paragraphs: bool) -> String 
                 .trim_end_matches(['"', '\'', '»', '”', ')', ']', '」', '』', '）', '】'])
                 .ends_with(['.', '?', '!', '…', '。', '？', '！'])
         {
-            joined.push_str("\n\n");
+            joined.push('\n');
         } else if last.is_some_and(|last| !is_unspaced(last) && !is_unspaced(first)) {
             joined.push(' ');
         }
@@ -375,7 +375,7 @@ fn paragraphs_join_incomplete_phrases_and_keep_completed_ones_separate() {
     let chunks = ["«Да!»", "", "Я хотел", "добавить…", "Вот и всё."];
     assert_eq!(
         join_transcripts(&chunks, true),
-        "«Да!»\n\nЯ хотел добавить…\n\nВот и всё."
+        "«Да!»\nЯ хотел добавить…\nВот и всё."
     );
     assert_eq!(
         join_transcripts(&chunks, false),
