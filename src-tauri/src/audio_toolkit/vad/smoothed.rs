@@ -51,6 +51,10 @@ impl SmoothedVad {
 }
 
 impl VoiceActivityDetector for SmoothedVad {
+    fn endpoint_ready(&self) -> bool {
+        self.inner_vad.endpoint_ready()
+    }
+
     fn push_frame<'a>(&'a mut self, frame: &'a [f32]) -> Result<VadFrame<'a>> {
         // 1. Buffer every incoming frame for possible pre-roll
         self.frame_buffer.push_back(BufferedFrame {

@@ -51,6 +51,10 @@ pub trait VoiceActivityDetector: Send + Sync {
         None
     }
 
+    fn endpoint_ready(&self) -> bool {
+        false
+    }
+
     /// End-of-recording diagnostic snapshot, taken after the final frame.
     /// Purely observational — implementations must not change what they emit.
     /// Detectors without smoothing state return None.
@@ -97,10 +101,14 @@ pub struct VadTailReport {
 }
 
 mod earshot;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod gigaam;
 mod silero;
 mod smoothed;
 
 pub use earshot::EarshotVad;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use gigaam::GigaamVad;
 pub use silero::SileroVad;
 pub use smoothed::SmoothedVad;
 

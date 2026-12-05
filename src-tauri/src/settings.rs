@@ -349,6 +349,7 @@ pub enum VadBackend {
     #[default]
     Silero,
     Earshot,
+    Gigaam,
 }
 
 /// When Handy's spoken-language detector picks the language for Auto.

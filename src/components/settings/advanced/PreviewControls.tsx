@@ -33,6 +33,7 @@ const defaults: PreviewSettings = {
   preload: false,
   warmup: false,
   vad_pause_ms: 1000,
+  vad_gigaam_endpoint: true,
   vad_paragraphs: false,
   paragraph_layout: "current",
   paragraph_target: 300,
@@ -60,6 +61,7 @@ export function PreviewControls() {
       key={JSON.stringify(saved)}
       saved={saved}
       vadEnabled={getSetting("vad_enabled") ?? true}
+      gigaamVad={getSetting("vad_backend") === "gigaam"}
       save={async (draft) => {
         setResult(null);
         try {
@@ -80,6 +82,7 @@ export function PreviewControls() {
 function PreviewForm({
   saved,
   vadEnabled,
+  gigaamVad,
   save,
   result,
   clearResult,
@@ -88,6 +91,7 @@ function PreviewForm({
 }: {
   saved: PreviewSettings;
   vadEnabled: boolean;
+  gigaamVad: boolean;
   save: (draft: PreviewSettings) => Promise<void>;
   result: "saved" | "failed" | null;
   clearResult: () => void;
@@ -99,6 +103,7 @@ function PreviewForm({
   const [saving, setSaving] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const vadChunking = draft.recognition === "vad_chunking";
+  const gigaamEndpoint = gigaamVad && (draft.vad_gigaam_endpoint ?? true);
   const slidingWindow =
     draft.recognition === "auto" || draft.recognition === "pseudo_streaming";
   const label = (key: string, value: string) =>
@@ -230,7 +235,23 @@ function PreviewForm({
             )}
           </div>
         )}
-        {draft.enabled && vadChunking && (
+        {draft.enabled && vadChunking && gigaamVad && (
+          <label className="grid gap-1">
+            {label("vad_end_method", "Insert phrases")}
+            <select
+              className={field}
+              disabled={!vadEnabled}
+              value={gigaamEndpoint ? "gigaam" : "pause"}
+              onChange={(event) =>
+                setDraft({ ...draft, vad_gigaam_endpoint: event.target.value === "gigaam" })
+              }
+            >
+              <option value="gigaam">{label("vad_end_gigaam", "At GigaAM phrase boundaries")}</option>
+              <option value="pause">{label("vad_end_pause", "After the configured pause")}</option>
+            </select>
+          </label>
+        )}
+        {draft.enabled && vadChunking && !gigaamEndpoint && (
           <Slider
             label={label("vad_pause", "Pause between phrases")}
             description={label(

@@ -581,8 +581,12 @@ impl ShortcutAction for TranscribeAction {
         let vad_policy = if !settings.vad_enabled {
             VadPolicy::Disabled
         } else if settings.preview.vad_chunking(true) {
-            VadPolicy::Pauses {
-                pause_ms: settings.preview.vad_pause_ms(),
+            if settings.vad_backend == crate::settings::VadBackend::Gigaam
+                && settings.preview.vad_gigaam_endpoint
+            {
+                VadPolicy::GigaamPauses
+            } else {
+                VadPolicy::Pauses { pause_ms: settings.preview.vad_pause_ms() }
             }
         } else if settings.preview.native(model_supports_streaming) {
             VadPolicy::Streaming
@@ -602,7 +606,7 @@ impl ShortcutAction for TranscribeAction {
         {
             tm.start_stream(
                 settings.preview,
-                matches!(vad_policy, VadPolicy::Pauses { .. }),
+                matches!(vad_policy, VadPolicy::Pauses { .. } | VadPolicy::GigaamPauses),
             );
         }
         let plan_elapsed = plan_started.elapsed();

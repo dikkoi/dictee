@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { arch, type } from "@tauri-apps/plugin-os";
 import type { VadBackend } from "@/bindings";
 import { useSettings } from "@/hooks/useSettings";
 import { Dropdown, type DropdownOption } from "@/components/ui/Dropdown";
@@ -28,6 +29,9 @@ export const VadBackendSelector: React.FC<VadBackendSelectorProps> = ({
         value: "earshot",
         label: t("settings.advanced.vadBackend.options.earshot"),
       },
+      ...(type() === "windows" && arch() === "x86_64"
+        ? [{ value: "gigaam", label: "GigaAM VAD" }]
+        : []),
     ],
     [t],
   );

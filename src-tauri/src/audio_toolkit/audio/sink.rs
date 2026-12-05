@@ -19,6 +19,8 @@ pub enum VadPolicy {
     Streaming,
     /// Keep offline filtering and notify the consumer when a speech chunk closes.
     Pauses { pause_ms: u32 },
+    /// Use the selected GigaAM detector's end-of-phrase decision.
+    GigaamPauses,
 }
 
 /// A single VAD engine plus the two hangover-tail lengths its smoothing wrapper
@@ -58,7 +60,8 @@ impl CaptureVad {
     fn hangover_for(&self, policy: VadPolicy) -> usize {
         match policy {
             VadPolicy::Streaming => self.streaming_hangover_frames,
-            VadPolicy::Offline | VadPolicy::Disabled | VadPolicy::Pauses { .. } => {
+            VadPolicy::Offline | VadPolicy::Disabled | VadPolicy::Pauses { .. }
+            | VadPolicy::GigaamPauses => {
                 self.offline_hangover_frames
             }
         }
@@ -106,11 +109,11 @@ struct PauseBoundaries {
     send: AudioBoundaryCallback,
     last_cut: usize,
     quiet: usize,
-    pause_samples: usize,
+    pause_samples: Option<usize>,
 }
 
 impl PauseBoundaries {
-    fn observe(&mut self, samples: usize, input_samples: usize, voiced: bool, kept: bool) {
+    fn observe(&mut self, samples: usize, input_samples: usize, voiced: bool, kept: bool, endpoint: bool) {
         let rate = constants::WHISPER_SAMPLE_RATE as usize;
         let length = samples - self.last_cut;
         self.quiet = if voiced {
@@ -120,7 +123,8 @@ impl PauseBoundaries {
         };
         // Let the normal VAD hangover finish before cutting.
         // Sub-second recordings use the recorder's padded batch path.
-        if samples >= rate && length > 0 && !kept && self.quiet >= self.pause_samples {
+        let pause = self.pause_samples.map_or(endpoint, |count| self.quiet >= count);
+        if samples >= rate && length > 0 && !kept && pause {
             (self.send)(samples);
             self.last_cut = samples;
         }
@@ -167,13 +171,22 @@ impl CaptureSink {
     }
 
     pub fn with_boundaries(mut self, send: AudioBoundaryCallback) -> Self {
-        if let VadPolicy::Pauses { pause_ms } = self.policy {
-            log::debug!("VAD Chunking: pause={pause_ms}ms");
+        if matches!(self.policy, VadPolicy::Pauses { .. } | VadPolicy::GigaamPauses) {
+            let pause_samples = match self.policy {
+                VadPolicy::Pauses { pause_ms } => {
+                    log::debug!("VAD Chunking: pause={pause_ms}ms");
+                    Some(pause_ms as usize * constants::WHISPER_SAMPLE_RATE as usize / 1000)
+                }
+                _ => {
+                    log::debug!("VAD Chunking: GigaAM phrase boundaries");
+                    None
+                }
+            };
             self.boundaries = Some(PauseBoundaries {
                 send,
                 last_cut: 0,
                 quiet: 0,
-                pause_samples: pause_ms as usize * constants::WHISPER_SAMPLE_RATE as usize / 1000,
+                pause_samples,
             });
         }
         self
@@ -251,7 +264,8 @@ impl Sink for CaptureSink {
         }
         if let Some(boundaries) = self.boundaries.as_mut() {
             let voiced = failed || self.vad.detector.last_frame_voice().unwrap_or(kept);
-            boundaries.observe(self.samples.len(), real.len(), voiced, kept);
+            let endpoint = !failed && self.vad.detector.endpoint_ready();
+            boundaries.observe(self.samples.len(), real.len(), voiced, kept, endpoint);
         }
     }
 }

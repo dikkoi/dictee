@@ -324,6 +324,11 @@
     "lockedWhileTranscribing": "Модель можно будет сменить, когда закончится расшифровка в Истории."
   },
   "settings": {
+    "preview": {
+      "vad_end_method": "Момент вставки по паузам",
+      "vad_end_gigaam": "По границам GigaAM",
+      "vad_end_pause": "По заданной паузе"
+    },
     "modelSettings": {
       "title": "Настройки {{model}}"
     },

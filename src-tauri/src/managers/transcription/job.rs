@@ -62,6 +62,8 @@ impl TranscriptionManager {
         } = self.batch_context(&audio)?;
 
         let backend = settings.vad_backend;
+        let gigaam_file = cfg!(all(windows, target_arch = "x86_64"))
+            && backend == crate::settings::VadBackend::Gigaam;
         let app_handle = self.app_handle.clone();
         let mut chunker = Chunker::new(Box::new(move || create_detector(backend, &app_handle)));
         let mut pieces = audio.chunks(FEED_SAMPLES);
@@ -74,9 +76,19 @@ impl TranscriptionManager {
             if !control.proceed() {
                 return Ok(None);
             }
-            let (chunks, last) = match pieces.next() {
-                Some(piece) => (chunker.push(piece), false),
-                None => (chunker.finish(), true),
+            let (chunks, last) = if gigaam_file {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                {
+                    let spans = crate::audio_toolkit::vad::GigaamVad::new()?.file_segments(&audio)?;
+                    (spans.into_iter().map(|span| audio[span].to_vec()).collect(), true)
+                }
+                #[cfg(not(all(windows, target_arch = "x86_64")))]
+                unreachable!()
+            } else {
+                match pieces.next() {
+                    Some(piece) => (chunker.push(piece), false),
+                    None => (chunker.finish(), true),
+                }
             };
             for chunk in chunks {
                 let len = chunk.len();
@@ -104,6 +116,9 @@ impl TranscriptionManager {
             if last {
                 break;
             }
+        }
+        if gigaam_file {
+            control.progress(total, total);
         }
 
         debug!("Transcribed {} chunks in the background", transcripts.len());

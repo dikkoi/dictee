@@ -346,6 +346,10 @@ pub fn create_detector(
             EarshotVad::new(EARSHOT_VAD_THRESHOLD)
                 .map_err(|e| anyhow::anyhow!("Failed to create EarshotVad: {e}"))?,
         ),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        VadBackend::Gigaam => Box::new(crate::audio_toolkit::vad::GigaamVad::new()?),
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        VadBackend::Gigaam => anyhow::bail!("GigaAM VAD is available on Windows x64"),
     })
 }
 
