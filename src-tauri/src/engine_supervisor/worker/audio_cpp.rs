@@ -115,7 +115,13 @@ struct StreamState {
 }
 
 impl Engine {
-    fn load(path: &Path, library: &Path, device: i32) -> Result<Self, String> {
+    fn load(
+        path: &Path,
+        library: &Path,
+        device: i32,
+        cpu: bool,
+        context_ms: u16,
+    ) -> Result<Self, String> {
         let api = Api::load(library)?;
         if unsafe { (api.abi_version)() } >> 8 != 5 {
             return Err("Expected audio.cpp C API version 0.5.x".into());
@@ -126,8 +132,14 @@ impl Engine {
         let mut model = null_mut();
         let mut offline = null_mut();
         let mut streaming = null_mut();
+        let context = match context_ms {
+            160 => c"160",
+            320 => c"320",
+            640 => c"640",
+            _ => return Err("Invalid GigaAM streaming context".into()),
+        };
         let backend = Backend {
-            name: c"vulkan".as_ptr(),
+            name: if cpu { c"cpu" } else { c"vulkan" }.as_ptr(),
             device,
             threads: 4,
         };
@@ -154,7 +166,7 @@ impl Engine {
                 .check((api.options_set)(
                     options,
                     c"gigaam_asr.future_context_ms".as_ptr(),
-                    c"640".as_ptr(),
+                    context.as_ptr(),
                 ))
                 .and_then(|()| {
                     api.check((api.session_create)(
@@ -302,32 +314,46 @@ pub(super) fn serve(requests: Receiver<Incoming>, mut output: File) -> i32 {
             Request::Hello { .. } => Ok(Response::Hello { devices: None }),
             Request::Load {
                 path,
-                device: DeviceSelector::AudioCpp { library, device },
-                ..
-            } if engine.is_none() => Engine::load(&path, &library, device).map(|loaded| {
-                engine = Some(loaded);
-                Response::Loaded(LoadedInfo {
-                    arch: "gigaam".into(),
-                    variant: "v4-rnnt".into(),
-                    backend: "vulkan".into(),
-                    device: format!("Vulkan {device}"),
-                    on_gpu: true,
-                    capabilities: Capabilities {
-                        native_sample_rate: 16000,
-                        languages: vec!["ru".into(), "en".into()],
-                        translate_target_languages: Vec::new(),
-                        max_timestamp_kind: TimestampKind::None,
-                        supports_language_detect: false,
-                        supports_translate: false,
-                        supports_streaming: true,
-                        supports_spec_decode: false,
-                        max_audio_ms: 0,
+                backend,
+                device:
+                    DeviceSelector::AudioCpp {
+                        library,
+                        device,
+                        context_ms,
                     },
-                    supports_initial_prompt: false,
-                    supports_long_form: false,
-                    supports_vocabulary: false,
-                })
-            }),
+            } if engine.is_none() => {
+                let cpu = backend == transcribe_cpp::Backend::Cpu;
+                Engine::load(&path, &library, device, cpu, context_ms.unwrap_or(640)).map(
+                    |loaded| {
+                        engine = Some(loaded);
+                        Response::Loaded(LoadedInfo {
+                            arch: "gigaam".into(),
+                            variant: "v4-rnnt".into(),
+                            backend: if cpu { "cpu" } else { "vulkan" }.into(),
+                            device: if cpu {
+                                "CPU".into()
+                            } else {
+                                format!("Vulkan {device}")
+                            },
+                            on_gpu: !cpu,
+                            capabilities: Capabilities {
+                                native_sample_rate: 16000,
+                                languages: vec!["ru".into(), "en".into()],
+                                translate_target_languages: Vec::new(),
+                                max_timestamp_kind: TimestampKind::None,
+                                supports_language_detect: false,
+                                supports_translate: false,
+                                supports_streaming: true,
+                                supports_spec_decode: false,
+                                max_audio_ms: 0,
+                            },
+                            supports_initial_prompt: false,
+                            supports_long_form: false,
+                            supports_vocabulary: false,
+                        })
+                    },
+                )
+            }
             other => match engine.as_mut() {
                 Some(loaded) => loaded.handle(other, &pcm),
                 None => Err("No audio.cpp model loaded".into()),

@@ -649,7 +649,7 @@ fn default_vad_enabled() -> bool {
 mod preview;
 pub use preview::{
     ParagraphLayout, ParagraphSeparator, PreviewFinalization, PreviewProfile, PreviewSettings,
-    PreviewTuning,
+    PreviewTuning, RecognitionMode, RecognitionOutput,
 };
 
 fn default_long_form_chunking() -> bool {

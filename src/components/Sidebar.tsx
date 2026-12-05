@@ -4,6 +4,7 @@ import { Cog, FlaskConical, History, Info, Sparkles, Cpu } from "lucide-react";
 import { productName } from "../../src-tauri/tauri.conf.json";
 import HandyHand from "./icons/HandyHand";
 import { useSettings } from "../hooks/useSettings";
+import { BenchmarkLab } from "./settings/BenchmarkLab";
 import {
   GeneralSettings,
   AdvancedSettings,
@@ -42,6 +43,12 @@ export const SECTIONS_CONFIG = {
     labelKey: "sidebar.history",
     icon: History,
     component: HistorySettings,
+    enabled: () => true,
+  },
+  benchmark: {
+    labelKey: "Benchmark Lab",
+    icon: FlaskConical,
+    component: BenchmarkLab,
     enabled: () => true,
   },
   models: {

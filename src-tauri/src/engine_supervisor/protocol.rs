@@ -63,7 +63,12 @@ pub enum DeviceSelector {
     Key(String),
     /// Registry index from `--list-devices`. Fails if not a usable device.
     Index(usize),
-    AudioCpp { library: PathBuf, device: i32 },
+    AudioCpp {
+        library: PathBuf,
+        device: i32,
+        #[serde(default)]
+        context_ms: Option<u16>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

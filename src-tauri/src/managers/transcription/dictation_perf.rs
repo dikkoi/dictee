@@ -46,6 +46,10 @@ pub(super) struct PreviewPerf {
 }
 
 impl PreviewPerf {
+    pub(super) fn pass_total_ms(&self) -> f64 {
+        self.wall_ms.iter().sum()
+    }
+
     pub fn record_chunk(&mut self, elapsed: Duration, work: DecodeWork, confirmed: usize) {
         self.wall_ms.push(elapsed.as_secs_f64() * 1000.0);
         self.work.merge(work);
@@ -71,6 +75,7 @@ pub(super) struct LivePerf {
     pub preview: PreviewPerf,
     pub batch: DecodeWork,
     pub native_first_text: Option<Duration>,
+    pub native_compute: Duration,
 }
 
 pub(crate) struct DictationPerf {

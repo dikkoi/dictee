@@ -64,13 +64,14 @@ impl<'a> LiveSession<'a> {
         stopped: Arc<AtomicBool>,
         session_id: u32,
         started: Instant,
+        settings_override: Option<&AppSettings>,
     ) -> Option<Self> {
         if mode == LiveDecode::None && !pseudo {
             return None;
         }
         // The same run setup as the batch path: task + language gated
         // against what the model actually advertises.
-        let settings = get_settings(&tm.app_handle);
+        let settings = settings_override.cloned().unwrap_or_else(|| get_settings(&tm.app_handle));
         let plan = tm.language_plan(&settings, model_id, info);
         let visible = !preview.enabled || preview.output.shows_preview();
         let paragraphs = preview.vad_paragraphs
@@ -211,8 +212,12 @@ impl<'a> LiveSession<'a> {
         match self.decoder {
             LiveDecoder::Idle => Ok(None),
             LiveDecoder::Stream(stream, setup) => {
-                perf.native_first_text = lock_perf(&stream.perf).first_text;
-                Ok(stream.finish()?.map(|(text, model_detected_language)| {
+                let stream_perf = Arc::clone(&stream.perf);
+                let result = stream.finish()?;
+                let measured = lock_perf(&stream_perf);
+                perf.native_first_text = measured.first_text;
+                perf.native_compute = measured.stream_compute_elapsed;
+                Ok(result.map(|(text, model_detected_language)| {
                     perf.applied = Some("NativeStreaming");
                     RunOutcome {
                         setup: *setup,
@@ -326,14 +331,16 @@ impl<'a> StreamSession<'a> {
                 let mut perf = lock_perf(&perf);
                 perf.record_compute(progress.elapsed);
                 perf.record_update(&progress.update);
-                if let Some(text) = progress.text.filter(|_| visible) {
+                if let Some(text) = progress.text {
                     if !text.committed.trim().is_empty() || !text.tentative.trim().is_empty() {
                         perf.first_text.get_or_insert_with(|| started.elapsed());
                     }
-                    perf.record_emit();
-                    let (committed, tentative) =
-                        preview_script.convert(&text.committed, &text.tentative);
-                    emit_stream_text(&app_handle, &committed, &tentative, None);
+                    if visible {
+                        perf.record_emit();
+                        let (committed, tentative) =
+                            preview_script.convert(&text.committed, &text.tentative);
+                        emit_stream_text(&app_handle, &committed, &tentative, None);
+                    }
                 }
                 perf.maybe_log();
             }

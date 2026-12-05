@@ -136,6 +136,10 @@ const VISUALIZER_WINDOW: usize = 512;
 const VISUALIZER_BUCKETS: usize = 16;
 
 impl CaptureSink {
+    pub(crate) fn frame_samples(&self) -> usize {
+        self.vad.frame_samples()
+    }
+
     /// A sink for one recording. Resets the detector and applies the policy's
     /// hangover tail, so no state carries over from the previous recording.
     pub fn new(

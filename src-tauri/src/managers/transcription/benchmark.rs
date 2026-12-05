@@ -1,0 +1,545 @@
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+
+use anyhow::{ensure, Result};
+use handy_recorder::{AudioChunk, Sink};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, Manager};
+
+use super::dictation_perf::LivePerf;
+use super::policy::LiveDecode;
+use super::{
+    apply_paragraph_layout, engine_error, finish_text, join_chunks, BatchContext, DecodeWork,
+    LiveSession, RunOutcome, TranscriptionManager,
+};
+use crate::audio_toolkit::{decode_audio_file, CaptureSink, VadPolicy};
+use crate::engine_supervisor::{DeviceSelector, EngineSupervisor, LoadSpec};
+use crate::managers::audio::{create_capture_vad, create_detector};
+use crate::managers::history::HistoryManager;
+use crate::managers::model::{audio_cpp_dir, AUDIO_CPP_MODEL};
+use crate::settings::{get_settings, RecognitionMode, RecognitionOutput, VadBackend};
+use transcribe_cpp::Backend;
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+pub struct BenchmarkModel {
+    id: String,
+    name: String,
+    engine: String,
+    streaming: bool,
+}
+
+#[derive(Serialize, Type)]
+pub struct BenchmarkCatalog {
+    models: Vec<BenchmarkModel>,
+    vulkan: bool,
+    gigaam_vad: bool,
+}
+
+#[derive(Deserialize, Type)]
+pub struct BenchmarkCase {
+    history_id: Option<i64>,
+    path: Option<String>,
+    model: String,
+    vad: Option<VadBackend>,
+    mode: RecognitionMode,
+    live: bool,
+    vulkan: bool,
+    context_ms: Option<u16>,
+}
+
+#[derive(Serialize, Type)]
+pub struct BenchmarkResult {
+    text: String,
+    actual_mode: String,
+    device: String,
+    fallback: Option<String>,
+    audio_ms: f64,
+    kept_ms: f64,
+    load_ms: f64,
+    vad_ms: f64,
+    decode_ms: f64,
+    first_text_ms: Option<f64>,
+    total_ms: f64,
+    stop_to_text_ms: f64,
+    chunks: Option<usize>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn benchmark_catalog(app: AppHandle) -> Result<BenchmarkCatalog, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let tm = app.state::<Arc<TranscriptionManager>>();
+        let mut models: Vec<_> = tm
+            .model_manager
+            .get_available_models()
+            .into_iter()
+            .filter(|model| model.is_downloaded)
+            .map(|m| BenchmarkModel {
+                id: m.id,
+                name: m.name,
+                engine: "transcribe.cpp".into(),
+                streaming: m.supports_streaming,
+            })
+            .collect();
+        let assets = audio_cpp_dir().ok();
+        if cfg!(all(windows, target_arch = "x86_64"))
+            && assets
+                .as_ref()
+                .is_some_and(|dir| dir.join("audiocpp.dll").is_file())
+        {
+            if let Some(m) = tm
+                .model_manager
+                .get_model_info(AUDIO_CPP_MODEL)
+                .filter(|m| m.is_downloaded)
+            {
+                models.push(BenchmarkModel {
+                    id: m.id,
+                    name: m.name,
+                    engine: "audio.cpp".into(),
+                    streaming: true,
+                });
+            }
+        }
+        let vulkan = super::transcribe_compute_devices(&tm.engine)
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.is_gpu() && d.kind.eq_ignore_ascii_case("vulkan"));
+        BenchmarkCatalog {
+            models,
+            vulkan,
+            gigaam_vad: cfg!(all(windows, target_arch = "x86_64"))
+                && assets.is_some_and(|dir| {
+                    dir.join("gigaam_vad.dll").is_file() && dir.join("gigaam-v4-vad.gguf").is_file()
+                }),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn benchmark_run(app: AppHandle, case: BenchmarkCase) -> Result<BenchmarkResult, String> {
+    let path = match (&case.history_id, &case.path) {
+        (Some(id), None) => {
+            let history = app.state::<Arc<HistoryManager>>();
+            let entry = history
+                .get_entry_by_id(*id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Recording no longer exists".to_string())?;
+            history.get_audio_file_path(&entry.file_name)
+        }
+        (None, Some(path)) => PathBuf::from(path),
+        _ => return Err("Choose a single recording".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let tm = app.state::<Arc<TranscriptionManager>>();
+        execute(&tm, case, path).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+enum CaptureEvent {
+    Samples(Vec<f32>),
+    Boundary(usize),
+}
+
+fn execute(
+    base: &TranscriptionManager,
+    case: BenchmarkCase,
+    path: PathBuf,
+) -> Result<BenchmarkResult> {
+    let whole_mode = !case.live && case.mode != RecognitionMode::Standard;
+    ensure!(
+        !whole_mode || case.mode == RecognitionMode::VadChunking,
+        "This mode requires live replay"
+    );
+    ensure!(
+        case.mode != RecognitionMode::VadChunking || case.vad.is_some(),
+        "VAD Chunking requires a detector"
+    );
+    let audio_cpp = case.model == AUDIO_CPP_MODEL;
+    let context_supported = audio_cpp && case.live && case.mode == RecognitionMode::NativeStreaming;
+    ensure!(
+        case.context_ms.is_none() || context_supported,
+        "Context is unavailable for this combination"
+    );
+    let pcm = decode_audio_file(&path)?;
+    ensure!(!pcm.is_empty(), "Empty recording");
+    let model_path = base.model_manager.get_model_path(&case.model)?;
+    let backend = if case.vulkan {
+        Backend::Vulkan
+    } else {
+        Backend::Cpu
+    };
+    let device = if audio_cpp {
+        let dir = audio_cpp_dir()?;
+        let device = if case.vulkan {
+            std::fs::read_to_string(dir.join("vulkan-device.txt"))?
+                .trim()
+                .parse()?
+        } else {
+            0
+        };
+        DeviceSelector::AudioCpp {
+            library: dir.join("audiocpp.dll"),
+            device,
+            context_ms: case.context_ms,
+        }
+    } else {
+        DeviceSelector::Auto
+    };
+
+    // The lab owns its worker and never changes the live app's loaded model,
+    // settings, overlay, History entries, or clipboard.
+    let mut tm = base.clone();
+    tm.engine = EngineSupervisor::new(case.vulkan);
+    tm.stream_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    tm.last_activity = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    tm.current_model_id = Arc::default();
+    tm.shutdown_signal = Arc::default();
+    tm.watcher_handle = Arc::default();
+    let mut settings = get_settings(&tm.app_handle);
+    settings.use_audio_cpp = audio_cpp;
+    settings.selected_model = case.model.clone();
+    settings.vad_enabled = case.vad.is_some();
+    if let Some(vad) = case.vad {
+        settings.vad_backend = vad;
+    }
+    settings.preview.enabled = true;
+    settings.preview.recognition = case.mode;
+    settings.preview.output = RecognitionOutput::BackgroundRecognition;
+
+    let load = Instant::now();
+    let info = tm
+        .engine
+        .load(LoadSpec {
+            path: model_path,
+            backend,
+            device,
+        })
+        .map_err(engine_error)?;
+    let load_ms = ms(load.elapsed());
+    ensure!(
+        info.on_gpu == case.vulkan,
+        "The requested compute backend was unavailable"
+    );
+    ensure!(
+        case.mode != RecognitionMode::NativeStreaming || info.capabilities.supports_streaming,
+        "This model does not support native streaming"
+    );
+    let audio_ms = pcm.len() as f64 / 16.0;
+    let started = Instant::now();
+    let mut perf = LivePerf::default();
+    let mut vad_ms = 0.0;
+    let mut chunks = None;
+    let kept_ms;
+    let mut decode_ms = 0.0;
+    let mut boundaries = 0;
+    let (outcome, stop) = if case.live {
+        let pause = case.mode == RecognitionMode::VadChunking;
+        let native = settings
+            .preview
+            .native(info.capabilities.supports_streaming);
+        let pseudo = settings
+            .preview
+            .pseudo(info.capabilities.supports_streaming);
+        let mode = if pause {
+            LiveDecode::VadChunks
+        } else if native {
+            LiveDecode::Stream
+        } else {
+            LiveDecode::None
+        };
+        let mut live = LiveSession::begin(
+            &tm,
+            mode,
+            &info,
+            &case.model,
+            settings.preview,
+            pseudo,
+            Arc::default(),
+            0,
+            started,
+            Some(&settings),
+        );
+        ensure!(
+            mode == LiveDecode::None || live.is_some(),
+            "Could not start the selected live mode"
+        );
+        let policy = if pause
+            && settings.vad_backend == VadBackend::Gigaam
+            && settings.preview.vad_gigaam_endpoint
+        {
+            VadPolicy::GigaamPauses
+        } else if pause {
+            VadPolicy::Pauses {
+                pause_ms: settings.preview.vad_pause_ms(),
+            }
+        } else if native {
+            VadPolicy::Streaming
+        } else {
+            VadPolicy::Offline
+        };
+        let (send, events) = mpsc::channel();
+        let on_pcm = send.clone();
+        let mut sink = if let Some(vad) = case.vad {
+            let capture = create_capture_vad(vad, &tm.app_handle)?;
+            let (ready, _) = mpsc::channel();
+            Some(
+                CaptureSink::new(
+                    capture,
+                    policy,
+                    Arc::new(|_| {}),
+                    Arc::new(move |block| {
+                        let _ = on_pcm.send(CaptureEvent::Samples(block.to_vec()));
+                    }),
+                    ready,
+                )
+                .with_boundaries(Arc::new(move |end| {
+                    let _ = send.send(CaptureEvent::Boundary(end));
+                })),
+            )
+        } else {
+            None
+        };
+        let frame = sink.as_ref().map_or(512, |s| s.frame_samples());
+        let start_audio = Instant::now();
+        let mut offset = 0;
+        for block in pcm.chunks(frame) {
+            offset += block.len();
+            let deadline = start_audio + Duration::from_secs_f64(offset as f64 / 16_000.0);
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            if let Some(sink) = &mut sink {
+                let start = Instant::now();
+                let mut padded = vec![0.0; frame];
+                padded[..block.len()].copy_from_slice(block);
+                sink.process_chunk(AudioChunk {
+                    samples: &padded,
+                    sample_rate: 16_000,
+                    channels: 1,
+                    valid_frames: block.len(),
+                });
+                vad_ms += ms(start.elapsed());
+                for event in events.try_iter() {
+                    match event {
+                        CaptureEvent::Samples(block) => {
+                            if let Some(live) = &mut live {
+                                live.feed(block);
+                            }
+                        }
+                        CaptureEvent::Boundary(end) => {
+                            boundaries += 1;
+                            if let Some(live) = &mut live {
+                                live.boundary(end);
+                            }
+                        }
+                    }
+                }
+            } else if let Some(live) = &mut live {
+                live.feed(block.to_vec());
+            }
+            if let Some(live) = &mut live {
+                live.tick();
+            }
+        }
+        let stop = start_audio + Duration::from_secs_f64(pcm.len() as f64 / 16000.0);
+        let filtered = sink.map_or(pcm, |s| s.finish().samples);
+        kept_ms = filtered.len() as f64 / 16.0;
+        if pause {
+            chunks = Some(boundaries);
+        }
+        let result = match live {
+            Some(live) => live.finish(&filtered, &mut perf).map_err(engine_error)?,
+            None => None,
+        };
+        decode_ms += ms(perf.native_compute) + perf.preview.pass_total_ms();
+        let outcome = match result {
+            Some(result) => result,
+            None => {
+                if case.mode != RecognitionMode::Standard && case.mode != RecognitionMode::Auto {
+                    perf.fallback.get_or_insert("batch_after_live");
+                }
+                let batch_started = Instant::now();
+                let result = batch(
+                    &tm,
+                    filtered,
+                    &info,
+                    &case.model,
+                    &settings,
+                    &mut perf.batch,
+                )?;
+                decode_ms += ms(batch_started.elapsed());
+                result
+            }
+        };
+        (outcome, stop)
+    } else {
+        let setup = tm.setup_for(
+            &info,
+            &settings,
+            &tm.language_plan(&settings, &case.model, &info),
+            &pcm,
+        );
+        let segmentation = Instant::now();
+        let parts = if case.mode == RecognitionMode::VadChunking {
+            segment(&tm, &pcm, settings.vad_backend)?
+        } else if let Some(vad) = case.vad {
+            let capture = create_capture_vad(vad, &tm.app_handle)?;
+            let (ready, _) = mpsc::channel();
+            let mut sink = CaptureSink::new(
+                capture,
+                VadPolicy::Offline,
+                Arc::new(|_| {}),
+                Arc::new(|_| {}),
+                ready,
+            );
+            let frame = sink.frame_samples();
+            for block in pcm.chunks(frame) {
+                let mut padded = vec![0.0; frame];
+                padded[..block.len()].copy_from_slice(block);
+                sink.process_chunk(AudioChunk {
+                    samples: &padded,
+                    sample_rate: 16_000,
+                    channels: 1,
+                    valid_frames: block.len(),
+                });
+            }
+            let kept = sink.finish().samples;
+            if kept.is_empty() {
+                Vec::new()
+            } else {
+                vec![kept]
+            }
+        } else {
+            vec![pcm]
+        };
+        vad_ms = ms(segmentation.elapsed());
+        kept_ms = parts.iter().map(Vec::len).sum::<usize>() as f64 / 16.0;
+        chunks = Some(parts.len());
+        let mut transcripts = Vec::new();
+        let decode_started = Instant::now();
+        for part in parts {
+            transcripts.push(
+                tm.engine
+                    .transcribe(part, setup.run_options.clone())
+                    .map_err(engine_error)?,
+            );
+        }
+        decode_ms = ms(decode_started.elapsed());
+        let (text, model_detected_language) =
+            join_chunks(transcripts, case.mode == RecognitionMode::VadChunking);
+        (
+            RunOutcome {
+                setup,
+                text,
+                model_detected_language,
+                paragraphs: false,
+            },
+            started,
+        )
+    };
+    let paragraphs = outcome.paragraphs;
+    let text = apply_paragraph_layout(
+        finish_text(outcome, &settings),
+        settings.preview,
+        paragraphs,
+    );
+    let total_ms = ms(started.elapsed());
+    let final_ms = ms(stop.elapsed());
+    let result = BenchmarkResult {
+        text,
+        actual_mode: perf
+            .applied
+            .unwrap_or(if whole_mode { "FileChunks" } else { "Standard" })
+            .into(),
+        device: format!("{} ({})", info.device, info.backend),
+        fallback: perf.fallback.map(str::to_owned),
+        audio_ms,
+        kept_ms,
+        load_ms,
+        vad_ms,
+        decode_ms,
+        first_text_ms: perf.native_first_text.or(perf.preview.first_text).map(ms),
+        total_ms,
+        stop_to_text_ms: final_ms,
+        chunks,
+    };
+    log::info!("Benchmark | model={} vad={:?} requested={:?} actual={} device={} context={:?} live={} audio={:.0}ms kept={:.0}ms load={:.1}ms vad={:.1}ms total={:.1}ms finish={:.1}ms chunks={:?} fallback={:?}",
+        case.model, case.vad, case.mode, result.actual_mode, result.device, case.context_ms,
+        case.live, audio_ms, kept_ms, load_ms, vad_ms, total_ms, final_ms, chunks, result.fallback);
+    Ok(result)
+}
+
+fn batch(
+    tm: &TranscriptionManager,
+    audio: Vec<f32>,
+    info: &super::LoadedInfo,
+    model: &str,
+    settings: &crate::settings::AppSettings,
+    work: &mut DecodeWork,
+) -> Result<RunOutcome> {
+    let setup = tm.setup_for(
+        info,
+        settings,
+        &tm.language_plan(settings, model, info),
+        &audio,
+    );
+    if audio.is_empty() {
+        return Ok(RunOutcome {
+            setup,
+            text: String::new(),
+            model_detected_language: None,
+            paragraphs: false,
+        });
+    }
+    if !settings.vad_enabled {
+        let result = tm
+            .engine
+            .transcribe(audio, setup.run_options.clone())
+            .map_err(engine_error)?;
+        return Ok(RunOutcome {
+            setup,
+            text: result.text,
+            model_detected_language: result.language,
+            paragraphs: false,
+        });
+    }
+    tm.transcribe_cpp(
+        tm.engine.cancel_mark(),
+        BatchContext {
+            info: info.clone(),
+            settings: settings.clone(),
+            active_model: model.into(),
+            setup,
+        },
+        audio,
+        work,
+    )
+}
+
+fn segment(tm: &TranscriptionManager, pcm: &[f32], backend: VadBackend) -> Result<Vec<Vec<f32>>> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if backend == VadBackend::Gigaam {
+        return Ok(crate::audio_toolkit::vad::GigaamVad::new()?
+            .file_segments(pcm)?
+            .into_iter()
+            .map(|span| pcm[span].to_vec())
+            .collect());
+    }
+    let app = tm.app_handle.clone();
+    let mut chunker = crate::audio_toolkit::chunking::Chunker::new(Box::new(move || {
+        create_detector(backend, &app)
+    }));
+    let mut parts = chunker.push(pcm);
+    parts.extend(chunker.finish());
+    Ok(parts)
+}

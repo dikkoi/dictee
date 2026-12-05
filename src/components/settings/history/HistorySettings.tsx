@@ -130,11 +130,15 @@ export const HistorySettings: React.FC = () => {
   const jobs = useTranscriptionJobsStore((state) => state.jobs);
   const reads = useFileReadsStore((state) => state.reads);
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
+  const [sort, setSort] = useState("recent");
+  const [search, setSearch] = useState("");
+  const allEntries = sort !== "recent" || search.trim().length > 0;
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const entriesRef = useRef<HistoryEntry[]>([]);
   const loadingRef = useRef(false);
+  const readGeneration = useRef(0);
 
   // Keep ref in sync for use in IntersectionObserver callback
   useEffect(() => {
@@ -143,16 +147,22 @@ export const HistorySettings: React.FC = () => {
 
   const loadPage = useCallback(async (cursor?: number) => {
     const isFirstPage = cursor === undefined;
+    if (allEntries && !isFirstPage) return;
     if (!isFirstPage && loadingRef.current) return;
     loadingRef.current = true;
 
-    if (isFirstPage) setLoading(true);
+    if (isFirstPage) {
+      setLoading(true);
+      readGeneration.current += 1;
+    }
+    const generation = readGeneration.current;
 
     try {
       const result = await commands.getHistoryEntries(
         cursor ?? null,
-        PAGE_SIZE,
+        allEntries ? null : PAGE_SIZE,
       );
+      if (generation !== readGeneration.current) return;
       if (result.status === "ok") {
         const { entries: newEntries, has_more } = result.data;
         setEntries((prev) => {
@@ -168,10 +178,12 @@ export const HistorySettings: React.FC = () => {
     } catch (error) {
       console.error("Failed to load history entries:", error);
     } finally {
-      setLoading(false);
-      loadingRef.current = false;
+      if (generation === readGeneration.current) {
+        setLoading(false);
+        loadingRef.current = false;
+      }
     }
-  }, []);
+  }, [allEntries]);
 
   // Initial load
   useEffect(() => {
@@ -304,6 +316,18 @@ export const HistorySettings: React.FC = () => {
   };
 
   let content: React.ReactNode;
+  const query = search.trim().toLocaleLowerCase();
+  const visible = entries.filter((entry) => !query ||
+    [entry.title, entry.transcription_text, entry.source_name].some((value) => value?.toLocaleLowerCase().includes(query)));
+  if (sort !== "recent") {
+    visible.sort((a, b) => {
+      if (sort === "favorites" && a.saved !== b.saved) return Number(b.saved) - Number(a.saved);
+      if (sort === "longest" && a.transcription_text.length !== b.transcription_text.length) {
+        return b.transcription_text.length - a.transcription_text.length;
+      }
+      return b.timestamp - a.timestamp || b.id - a.id;
+    });
+  }
 
   if (loading) {
     content = (
@@ -311,7 +335,7 @@ export const HistorySettings: React.FC = () => {
         {t("settings.history.loading")}
       </div>
     );
-  } else if (entries.length === 0 && reads.length === 0) {
+  } else if (visible.length === 0 && reads.length === 0) {
     content = (
       <div className="px-4 py-3 text-center text-ink-2">
         {t("settings.history.empty")}
@@ -325,7 +349,7 @@ export const HistorySettings: React.FC = () => {
             {reads.map((read) => (
               <FileReadRow key={`read-${read.id}`} read={read} />
             ))}
-            {entries.map((entry) => (
+            {visible.map((entry) => (
               <HistoryEntryComponent
                 key={entry.id}
                 entry={entry}
@@ -367,6 +391,16 @@ export const HistorySettings: React.FC = () => {
               icon={FolderOpen}
             />
           </div>
+        </div>
+        <div className="flex flex-wrap gap-2 px-4">
+          <input aria-label="Поиск в истории" placeholder="Поиск в истории" value={search}
+            onChange={(event) => setSearch(event.target.value)} className="border border-line rounded px-2 py-1" />
+          <select aria-label="Сортировка истории" value={sort}
+            onChange={(event) => setSort(event.target.value)} className="border border-line rounded px-2 py-1">
+            <option value="recent">Сначала новые</option>
+            <option value="favorites">Избранное сверху</option>
+            <option value="longest">Больше символов</option>
+          </select>
         </div>
         <div className="bg-background border border-line rounded-lg overflow-visible">
           {content}

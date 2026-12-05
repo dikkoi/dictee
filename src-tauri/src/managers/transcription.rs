@@ -41,6 +41,7 @@ mod paragraphs;
 pub(crate) use dictation_perf::DictationPerf;
 use dictation_perf::{DecodeWork, LivePerf};
 mod job;
+pub(crate) mod benchmark;
 mod live;
 pub mod policy;
 mod preview;
@@ -624,7 +625,11 @@ impl TranscriptionManager {
                 .map_err(anyhow::Error::from)
                 .and_then(|value| Ok(value.trim().parse::<i32>()?))
                 .inspect_err(|e| emit_loading_failed(&e.to_string()))?;
-            (Backend::Auto, DeviceSelector::AudioCpp { library: dir.join("audiocpp.dll"), device })
+            (Backend::Auto, DeviceSelector::AudioCpp {
+                library: dir.join("audiocpp.dll"),
+                device,
+                context_ms: None,
+            })
         } else { match device_index {
             Some(index) => (Backend::Auto, DeviceSelector::Index(index)),
             None => {
@@ -1043,6 +1048,7 @@ impl TranscriptionManager {
             preview_stopped,
             worker_id as u32,
             started,
+                None,
         ) else {
             // Nothing to decode live: the recording is transcribed in batch.
             self.router.clear();
