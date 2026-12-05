@@ -545,6 +545,8 @@ pub struct AppSettings {
     pub chinese_script: ChineseScript,
     #[serde(default)]
     pub transcribe_accelerator: TranscribeAcceleratorSetting,
+    #[serde(default)]
+    pub use_audio_cpp: bool,
     /// Stable transcribe.cpp device selector. This is derived from the backend's
     /// `device_id` when available (or its name for backends such as Metal),
     /// never from the process-local device registry index.
@@ -1078,6 +1080,7 @@ pub fn get_default_settings() -> AppSettings {
         custom_filler_words: None,
         chinese_script: default_chinese_script(),
         transcribe_accelerator: TranscribeAcceleratorSetting::default(),
+        use_audio_cpp: false,
         transcribe_gpu_device: default_transcribe_gpu_device(),
         extra_recording_buffer_ms: 0,
         vad_enabled: default_vad_enabled(),
@@ -1101,6 +1104,14 @@ impl Default for AppSettings {
 pub const LANGUAGE_DETECTION_WINDOW_SECS: std::ops::RangeInclusive<u32> = 2..=30;
 
 impl AppSettings {
+    pub fn recognition_model(&self) -> &str {
+        if self.use_audio_cpp {
+            crate::managers::model::AUDIO_CPP_MODEL
+        } else {
+            &self.selected_model
+        }
+    }
+
     /// Samples (16 kHz) of speech the language detector hears.
     pub fn language_detection_window_samples(&self) -> usize {
         let (min, max) = LANGUAGE_DETECTION_WINDOW_SECS.into_inner();

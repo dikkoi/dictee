@@ -118,7 +118,7 @@ impl LoadSpec {
     /// An explicitly chosen device (`--device-index`) never falls back to
     /// CPU: its failures are reported, not hidden.
     fn pinned(&self) -> bool {
-        matches!(self.device, DeviceSelector::Index(_))
+        matches!(self.device, DeviceSelector::Index(_) | DeviceSelector::AudioCpp { .. })
     }
 
     fn cpu_only(&self) -> bool {
@@ -273,7 +273,7 @@ impl Shared {
     /// Start a worker and say hello, publishing its device list if it lists
     /// one.
     fn hello(&self, cpu_only: bool, list_devices: bool) -> Result<Worker, Failure> {
-        let mut worker = Worker::spawn(cpu_only).map_err(Failure::Spawn)?;
+        let mut worker = Worker::spawn(cpu_only, false).map_err(Failure::Spawn)?;
         match worker.call(&Request::Hello { list_devices }, None, HELLO_TIMEOUT)? {
             Response::Hello { devices } => {
                 if let Some(devices) = devices {
@@ -828,6 +828,15 @@ impl Owner {
     /// GPU that comes back is just noticed). A CPU-only worker would only
     /// see the CPU, so it doesn't list.
     fn start_worker(&self, spec: &LoadSpec) -> Result<(Worker, LoadedInfo), Failure> {
+        if matches!(spec.device, DeviceSelector::AudioCpp { .. }) {
+            let mut worker = Worker::spawn(false, true).map_err(Failure::Spawn)?;
+            match worker.call(&Request::Hello { list_devices: false }, None, HELLO_TIMEOUT)? {
+                Response::Hello { .. } => {}
+                other => return Err(unexpected(&other)),
+            }
+            let info = worker.load(spec)?;
+            return Ok((worker, info));
+        }
         let cpu_only = self.cpu_only_worker(spec);
         let mut worker = self.shared.hello(cpu_only, !cpu_only)?;
         let info = worker.load(spec)?;
@@ -1279,7 +1288,7 @@ struct Worker {
 impl Worker {
     /// Start a worker process. A `cpu_only` worker never registers a GPU
     /// backend.
-    fn spawn(cpu_only: bool) -> io::Result<Self> {
+    fn spawn(cpu_only: bool, audio_cpp: bool) -> io::Result<Self> {
         // Under `cargo test` the current exe is the test harness; tests point
         // this at the built app instead.
         #[cfg(test)]
@@ -1297,6 +1306,9 @@ impl Worker {
             command.arg0(arg0);
         }
         command.arg(WORKER_FLAG);
+        if audio_cpp {
+            command.arg("--audio-cpp-worker");
+        }
         if cpu_only {
             command.arg(CPU_ONLY_FLAG);
         }
@@ -2072,7 +2084,7 @@ mod tests {
     #[ignore]
     fn cpu_only_worker_lists_no_gpu() {
         set_fault(None, false);
-        let mut worker = Worker::spawn(true).unwrap();
+        let mut worker = Worker::spawn(true, false).unwrap();
         let Ok(Response::Hello {
             devices: Some(devices),
         }) = worker.call(&Request::Hello { list_devices: true }, None, HELLO_TIMEOUT)
@@ -2172,7 +2184,7 @@ mod tests {
     #[ignore]
     fn hung_worker_exits_when_stdin_closes() {
         set_fault(Some("hang@run"), false);
-        let mut worker = Worker::spawn(false).unwrap();
+        let mut worker = Worker::spawn(false, false).unwrap();
         worker
             .call(
                 &Request::Hello {

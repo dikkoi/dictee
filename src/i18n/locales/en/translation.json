@@ -328,6 +328,8 @@
       "title": "{{model}} Settings"
     },
     "general": {
+      "recognitionEngine": "Recognition engine",
+      "recognitionEngineDescription": "audio.cpp uses GigaAM v4 on Vulkan. Dictée keeps your transcribe.cpp model for when you switch back.",
       "title": "General",
       "shortcut": {
         "title": "Handy Shortcuts",

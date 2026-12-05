@@ -64,6 +64,12 @@ pub struct ModelInfo {
 }
 
 const CHINESE_LANGUAGE_CODE: &str = "zh";
+pub const AUDIO_CPP_MODEL: &str = "audio-cpp-gigaam-v4";
+const AUDIO_CPP_WEIGHTS: &str = "gigaam-v4-rnnt-q8_0.gguf";
+
+pub fn audio_cpp_dir() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(|exe| exe.with_file_name("audio-cpp"))
+}
 
 fn recognition_language(language: &str) -> &str {
     match language {
@@ -1200,6 +1206,28 @@ impl ModelManager {
     }
 
     pub fn get_model_info(&self, model_id: &str) -> Option<ModelInfo> {
+        if model_id == AUDIO_CPP_MODEL {
+            return Some(ModelInfo {
+                id: model_id.into(),
+                name: "GigaAM v4 RNNT (audio.cpp)".into(),
+                description: String::new(),
+                filename: AUDIO_CPP_WEIGHTS.into(),
+                source: ModelSource::Local,
+                size_mb: 271,
+                is_downloaded: audio_cpp_dir().is_ok_and(|dir| dir.join(AUDIO_CPP_WEIGHTS).is_file()),
+                is_downloading: false,
+                partial_size: 0,
+                accuracy_score: 0.0,
+                speed_score: 0.0,
+                supports_translation: false,
+                is_recommended: false,
+                supported_languages: vec!["ru".into(), "en".into()],
+                supports_language_selection: false,
+                is_custom: false,
+                supports_streaming: true,
+                supports_language_detection: false,
+            });
+        }
         let models = self.available_models.lock().unwrap();
         models.get(model_id).cloned()
     }
@@ -2510,6 +2538,11 @@ impl ModelManager {
     }
 
     pub fn get_model_path(&self, model_id: &str) -> Result<PathBuf> {
+        if model_id == AUDIO_CPP_MODEL {
+            let path = audio_cpp_dir()?.join(AUDIO_CPP_WEIGHTS);
+            anyhow::ensure!(path.is_file(), "Missing audio.cpp model: {}", path.display());
+            return Ok(path);
+        }
         let model_info = self
             .get_model_info(model_id)
             .ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;

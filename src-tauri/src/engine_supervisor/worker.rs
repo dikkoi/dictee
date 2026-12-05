@@ -19,6 +19,9 @@ use transcribe_cpp::{
     Backend, BackendMask, DeviceType, ErrorKind, Feature, Model, ModelOptions, Session, Stream,
 };
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod audio_cpp;
+
 /// Prefix on worker log lines so the parent can tell them apart from raw
 /// native output (e.g. a `GGML_ASSERT` message right before an abort).
 pub(super) const LOG_LINE_PREFIX: &str = "\u{1}";
@@ -56,6 +59,11 @@ pub fn run() -> i32 {
     {
         error!("Failed to start the request reader: {}", e);
         return 2;
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if std::env::args_os().any(|arg| arg == "--audio-cpp-worker") {
+        return audio_cpp::serve(requests, protocol_out);
     }
 
     transcribe_cpp::init_logging();
@@ -283,6 +291,7 @@ fn load(
     selector: DeviceSelector,
 ) -> Result<(Session, LoadedInfo), String> {
     let device = match selector {
+        DeviceSelector::AudioCpp { .. } => return Err("audio.cpp worker is unavailable".into()),
         DeviceSelector::Auto => None,
         DeviceSelector::Key(key) => {
             let found = transcribe_cpp::devices().into_iter().find(|d| {

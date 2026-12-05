@@ -328,6 +328,8 @@
       "title": "Настройки {{model}}"
     },
     "general": {
+      "recognitionEngine": "Движок распознавания",
+      "recognitionEngineDescription": "audio.cpp использует GigaAM v4 через Vulkan. При возврате к transcribe.cpp Dictée восстановит прежнюю модель.",
       "title": "Общие",
       "shortcut": {
         "title": "Ярлыки Handy",

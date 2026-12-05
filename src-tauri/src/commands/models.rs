@@ -182,7 +182,7 @@ pub fn switch_active_model(app: &AppHandle, model_id: &str) -> Result<(), String
 
     // Skip eager loading if unload is set to "Immediately" — the model
     // will be loaded on-demand during the next transcription.
-    if unload_timeout == ModelUnloadTimeout::Immediately {
+    if get_settings(app).use_audio_cpp || unload_timeout == ModelUnloadTimeout::Immediately {
         // Notify frontend — load_model won't be called so no events
         // would otherwise be emitted.
         let _ = app.emit(
@@ -214,6 +214,46 @@ pub fn switch_active_model(app: &AppHandle, model_id: &str) -> Result<(), String
     }
 
     transcription_manager.warmup_after_selection();
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_audio_cpp(app_handle: AppHandle, enabled: bool) -> Result<(), String> {
+    let manager = app_handle.state::<Arc<TranscriptionManager>>();
+    manager.ensure_model_unlocked()?;
+    let _loading = manager.try_start_loading().ok_or("Model load already in progress")?;
+    let prior_settings = get_settings(&app_handle);
+    if prior_settings.use_audio_cpp == enabled {
+        return Ok(());
+    }
+    if enabled && !cfg!(all(windows, target_arch = "x86_64")) {
+        return Err("audio.cpp is available on Windows x64".into());
+    }
+    let mut settings = prior_settings.clone();
+    settings.use_audio_cpp = enabled;
+    let model_id = settings.recognition_model();
+    if !model_id.is_empty() {
+        if let Err(error) = manager.load_model(model_id) {
+            let previous = prior_settings.recognition_model();
+            if !previous.is_empty() && !manager.is_model_loaded() {
+                if let Err(restore) = manager.load_model(previous) {
+                    log::warn!("Could not reload the previous recognition model: {restore}");
+                }
+            }
+            notices::raise(
+                &app_handle,
+                manager.model_load_notice(model_id, &error, NoticeSource::Model),
+            );
+            return Err(error.to_string());
+        }
+    } else {
+        manager.request_unload();
+    }
+    let mut stored = get_settings(&app_handle);
+    stored.use_audio_cpp = enabled;
+    write_settings(&app_handle, stored);
+    manager.warmup_after_selection();
     Ok(())
 }
 

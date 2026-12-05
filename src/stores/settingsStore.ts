@@ -173,6 +173,11 @@ const settingUpdaters: {
   log_level: (value) => commands.setLogLevel(value as any),
   app_language: (value) => commands.changeAppLanguageSetting(value as string),
   theme: (value) => commands.changeThemeSetting(value as string),
+  use_audio_cpp: async (value) => {
+    const result = await commands.setAudioCpp(value as boolean);
+    if (result.status === "error") throw new Error(result.error);
+    return result;
+  },
   experimental_enabled: (value) =>
     commands.changeExperimentalEnabledSetting(value as boolean),
   lazy_stream_close: (value) =>

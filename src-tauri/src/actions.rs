@@ -526,7 +526,7 @@ impl ShortcutAction for TranscribeAction {
         let kickoff_started = Instant::now();
         tm.stop_warmup();
         // An empty selection has nothing to load; the check below says so.
-        let selected_model = get_settings(app).selected_model;
+        let selected_model = get_settings(app).recognition_model().to_owned();
         let load_started = !selected_model.is_empty() && tm.initiate_model_load(true);
         let rm_clone = Arc::clone(&rm);
         std::thread::spawn(move || {
@@ -569,7 +569,7 @@ impl ShortcutAction for TranscribeAction {
 
         let selected_model_info = app
             .state::<Arc<ModelManager>>()
-            .get_model_info(&settings.selected_model);
+            .get_model_info(settings.recognition_model());
 
         // Use the app-facing model capability as the single pre-recording source
         // for live streaming decisions. Unknown support is represented as false

@@ -575,7 +575,7 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
     let model_id = args
         .model
         .clone()
-        .unwrap_or_else(|| get_settings(app).selected_model);
+        .unwrap_or_else(|| get_settings(app).recognition_model().to_owned());
     if model_id.is_empty() {
         eprintln!("error: no model selected (pass --model or pick one in the app)");
         return 2;
@@ -784,6 +784,7 @@ pub fn run(cli_args: CliArgs) {
             commands::models::delete_retired_model,
             commands::models::cancel_download,
             commands::models::set_active_model,
+            commands::models::set_audio_cpp,
             commands::models::get_current_model,
             commands::models::get_transcription_model_status,
             commands::models::is_model_loading,

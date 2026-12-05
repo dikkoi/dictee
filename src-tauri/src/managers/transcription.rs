@@ -617,7 +617,15 @@ impl TranscriptionManager {
         // reload takes effect here). The worker resolves the selector
         // to a device handle, and rejects an index that isn't a
         // loadable device (a host without GPU access lists none).
-        let (backend, device) = match device_index {
+        let (backend, device) = if model_id == super::model::AUDIO_CPP_MODEL {
+            let dir = super::model::audio_cpp_dir()
+                .inspect_err(|e| emit_loading_failed(&e.to_string()))?;
+            let device = std::fs::read_to_string(dir.join("vulkan-device.txt"))
+                .map_err(anyhow::Error::from)
+                .and_then(|value| Ok(value.trim().parse::<i32>()?))
+                .inspect_err(|e| emit_loading_failed(&e.to_string()))?;
+            (Backend::Auto, DeviceSelector::AudioCpp { library: dir.join("audiocpp.dll"), device })
+        } else { match device_index {
             Some(index) => (Backend::Auto, DeviceSelector::Index(index)),
             None => {
                 let settings = get_settings(&self.app_handle);
@@ -631,7 +639,7 @@ impl TranscriptionManager {
                     None => (select_transcribe_backend(accelerator), DeviceSelector::Auto),
                 }
             }
-        };
+        }};
         let requested_device = format!("{:?}", device);
         let info = self
             .engine
@@ -717,7 +725,7 @@ impl TranscriptionManager {
             || settings.model_unload_timeout == ModelUnloadTimeout::Immediately
             || self
                 .model_manager
-                .get_model_path(&settings.selected_model)
+                .get_model_path(settings.recognition_model())
                 .is_err()
         {
             return;
@@ -729,7 +737,7 @@ impl TranscriptionManager {
         let stopped = manager.new_warmup();
         thread::spawn(move || {
             let _loading = loading;
-            if let Err(error) = manager.load_model(&settings.selected_model) {
+            if let Err(error) = manager.load_model(settings.recognition_model()) {
                 debug!("Background model preload failed: {error}");
             } else {
                 manager.warmup(stopped);
@@ -823,10 +831,11 @@ impl TranscriptionManager {
                     .store(false, Ordering::Release);
             }
             let settings = get_settings(&self_clone.app_handle);
-            if let Err(e) = self_clone.load_model(&settings.selected_model) {
-                error!("Failed to load model {}: {}", settings.selected_model, e);
+            let model_id = settings.recognition_model();
+            if let Err(e) = self_clone.load_model(model_id) {
+                error!("Failed to load model {}: {}", model_id, e);
                 if raise_notice {
-                    self_clone.raise_model_load_failed(&settings.selected_model, &e);
+                    self_clone.raise_model_load_failed(model_id, &e);
                 }
             }
             let mut is_loading = self_clone.is_loading.lock().unwrap();
@@ -1305,7 +1314,7 @@ impl TranscriptionManager {
         // selection.
         let active_model = self
             .get_current_model()
-            .unwrap_or_else(|| settings.selected_model.clone());
+            .unwrap_or_else(|| settings.recognition_model().to_owned());
         let plan = self.language_plan(&settings, &active_model, &info);
         let setup = self.setup_for(&info, &settings, &plan, audio);
         Ok(BatchContext {

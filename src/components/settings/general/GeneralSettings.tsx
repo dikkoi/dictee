@@ -14,11 +14,13 @@ import { MuteWhileRecording } from "../MuteWhileRecording";
 import { ModelSettingsCard } from "./ModelSettingsCard";
 import { PreferredLanguages } from "../PreferredLanguages";
 import { ChineseScriptSetting } from "../ChineseScript";
+import { SettingContainer } from "../../ui/SettingContainer";
+import { Dropdown } from "../../ui/Dropdown";
 import { isChinese } from "@/lib/utils/languageSuggestions";
 
 export const GeneralSettings: React.FC = () => {
   const { t } = useTranslation();
-  const { audioFeedbackEnabled, getSetting } = useSettings();
+  const { audioFeedbackEnabled, getSetting, updateSetting, isUpdating } = useSettings();
   const isLinux = type() === "linux";
   // Only for Chinese speakers, or anyone who already picked a script.
   const speaksChinese =
@@ -31,6 +33,24 @@ export const GeneralSettings: React.FC = () => {
         <ShortcutActivationSetting descriptionMode="tooltip" grouped={true} />
         {/* Cancel shortcut remains hidden on Linux because of dynamic shortcut instability. */}
         {!isLinux && <ShortcutInput shortcutId="cancel" grouped={true} />}
+        {type() === "windows" && (
+          <SettingContainer
+            title={t("settings.general.recognitionEngine")}
+            description={t("settings.general.recognitionEngineDescription")}
+            descriptionMode="tooltip"
+            grouped={true}
+          >
+            <Dropdown
+              options={[
+                { value: "transcribe", label: "transcribe.cpp" },
+                { value: "audio", label: "audio.cpp · GigaAM v4 · Vulkan" },
+              ]}
+              selectedValue={getSetting("use_audio_cpp") ? "audio" : "transcribe"}
+              disabled={isUpdating("use_audio_cpp")}
+              onSelect={(value) => void updateSetting("use_audio_cpp", value === "audio")}
+            />
+          </SettingContainer>
+        )}
       </SettingsGroup>
       <SettingsGroup title={t("settings.languages.title")}>
         <PreferredLanguages descriptionMode="tooltip" grouped={true} />
