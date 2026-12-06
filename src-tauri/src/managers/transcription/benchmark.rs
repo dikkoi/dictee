@@ -7,6 +7,7 @@ use handy_recorder::{AudioChunk, Sink};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::DialogExt;
 
 use super::dictation_perf::LivePerf;
 use super::policy::LiveDecode;
@@ -117,6 +118,27 @@ pub async fn benchmark_catalog(app: AppHandle) -> Result<BenchmarkCatalog, Strin
     })
     .await
     .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn benchmark_export(app: AppHandle, json: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(destination) = app
+            .dialog()
+            .file()
+            .set_file_name("dictee-benchmark.json")
+            .add_filter("JSON", &["json"])
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = destination.into_path().map_err(|error| error.to_string())?;
+        std::fs::write(&path, json).map_err(|error| error.to_string())?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

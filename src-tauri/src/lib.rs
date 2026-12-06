@@ -814,6 +814,7 @@ pub fn run(cli_args: CliArgs) {
             commands::history::get_history_entries,
             managers::transcription::benchmark::benchmark_catalog,
             managers::transcription::benchmark::benchmark_run,
+            managers::transcription::benchmark::benchmark_export,
             commands::history::toggle_history_entry_saved,
             commands::history::get_audio_file_path,
             commands::history::delete_history_entry,

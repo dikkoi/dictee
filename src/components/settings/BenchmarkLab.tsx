@@ -94,6 +94,8 @@ export function BenchmarkLab() {
   const [feeds, setFeeds] = useState(["live"]);
   const [error, setError] = useState("");
   const [logOpen, setLogOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportStatus, setExportStatus] = useState("");
   const { rows, running, stopping, total } = useRuns();
 
   useEffect(() => {
@@ -146,13 +148,17 @@ export function BenchmarkLab() {
   const label = (r: Run) => [r.model.name, vadLabels[r.vad], modeLabels[r.mode],
     r.live ? "Диктовка" : "Файл", r.backend.toUpperCase(), r.context ? `${r.context} мс` : ""].filter(Boolean).join(" · ");
   const fullLog = () => JSON.stringify(rows, null, 2);
-  const download = () => {
-    const url = URL.createObjectURL(new Blob([fullLog()], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "dictee-benchmark.json";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const download = async () => {
+    setExporting(true);
+    setExportStatus("");
+    try {
+      const path = await invoke<string | null>("benchmark_export", { json: fullLog() });
+      if (path) setExportStatus(`Сохранено: ${path}`);
+    } catch (reason) {
+      setExportStatus(`Не удалось сохранить журнал: ${String(reason)}`);
+    } finally {
+      setExporting(false);
+    }
   };
   const choices = <T extends string>(source: Record<T, string>) =>
     (Object.keys(source) as T[]).map((value) => ({ value, label: source[value] }));
@@ -196,8 +202,9 @@ export function BenchmarkLab() {
         <section className="space-y-3">
           <div className="flex gap-4">
             <button type="button" onClick={() => setLogOpen(!logOpen)}>{logOpen ? "Скрыть журнал" : "Показать журнал"}</button>
-            <button type="button" onClick={download}>Экспорт JSON</button>
+            <button type="button" onClick={() => void download()} disabled={exporting}>Экспорт JSON</button>
           </div>
+          {exportStatus && <p role="status" className="break-all">{exportStatus}</p>}
           <div className="overflow-x-auto">
             <table className="w-full text-left">
               <thead><tr className="border-b border-line">
