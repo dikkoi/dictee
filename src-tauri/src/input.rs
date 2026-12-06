@@ -241,6 +241,14 @@ pub fn send_paste_ctrl_shift_v(enigo: &mut Enigo, hold_ms: u64) -> Result<(), St
 /// This is more universal for terminal applications and legacy software.
 /// Note: On Wayland, this may not work - callers should check for Wayland and use alternative methods.
 pub fn send_paste_shift_insert(enigo: &mut Enigo, hold_ms: u64) -> Result<(), String> {
+    send_paste_shift_insert_timed(enigo, hold_ms).map(|_| ())
+}
+
+/// Returns the measured modifier hold, excluding the key calls.
+pub(crate) fn send_paste_shift_insert_timed(
+    enigo: &mut Enigo,
+    hold_ms: u64,
+) -> Result<std::time::Duration, String> {
     #[cfg(target_os = "windows")]
     let insert_key_code = Key::Other(0x2D); // VK_INSERT
                                             // On Linux `Key::Other` is a keysym, and 0x76 is XK_v: that pressed Shift+V
@@ -258,13 +266,15 @@ pub fn send_paste_shift_insert(enigo: &mut Enigo, hold_ms: u64) -> Result<(), St
         .key(insert_key_code, enigo::Direction::Click)
         .map_err(|e| format!("Failed to click Insert key: {}", e))?;
 
+    let hold = std::time::Instant::now();
     std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+    let held = hold.elapsed();
 
     enigo
         .key(Key::Shift, enigo::Direction::Release)
         .map_err(|e| format!("Failed to release Shift key: {}", e))?;
 
-    Ok(())
+    Ok(held)
 }
 
 /// Pastes text directly using the enigo text method.

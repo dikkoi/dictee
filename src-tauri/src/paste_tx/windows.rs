@@ -28,7 +28,7 @@ use windows::Win32::Foundation::{
     SetLastError, ERROR_SUCCESS, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
 
-use super::{evaluate, send_chord, TxState, WaitDecision};
+use super::{evaluate, send_chord, TxState, WaitDecision, CHORD_HOLD_MS};
 use crate::clipboard::send_return_key;
 use crate::input::EnigoState;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
@@ -109,8 +109,25 @@ impl Drop for SavedFormat {
     }
 }
 
+#[derive(Default)]
+struct PasteTiming {
+    prepare: Duration,
+    publish: Duration,
+    publish_open: Duration,
+    ready_wait: Duration,
+    before: Duration,
+    chord: Option<Duration>,
+    shift_hold: Option<Duration>,
+    settle: Duration,
+    settle_open: Duration,
+    settle_attempts: usize,
+}
+
 pub(super) struct WinTxShared {
     state: Mutex<TxState>,
+    timing: Mutex<PasteTiming>,
+    started: Instant,
+    paste_method: PasteMethod,
     transcript: Mutex<Option<SavedFormat>>,
     snapshot: Mutex<Vec<SavedFormat>>,
     owner: AtomicUsize,
@@ -274,7 +291,15 @@ unsafe fn settle_clipboard(shared: &WinTxShared) -> Result<bool, String> {
         return Ok(false);
     }
     let hwnd = HWND(owner as *mut _);
-    OpenClipboard(Some(hwnd)).map_err(|e| format!("Cannot open clipboard to restore: {e}"))?;
+    let started = Instant::now();
+    let open_result = OpenClipboard(Some(hwnd));
+    let open_elapsed = started.elapsed();
+    {
+        let mut timing = shared.timing.lock().unwrap();
+        timing.settle_attempts += 1;
+        timing.settle_open += open_elapsed;
+    }
+    open_result.map_err(|e| format!("Cannot open clipboard to restore: {e}"))?;
     // A delayed render can change the sequence number. The dedicated owner
     // window identifies this transaction, and checking under the clipboard
     // lock prevents a new user copy from racing with EmptyClipboard.
@@ -311,6 +336,7 @@ unsafe fn settle_clipboard(shared: &WinTxShared) -> Result<bool, String> {
         shared.owner.store(0, Ordering::Release);
     }
     let _ = CloseClipboard();
+    shared.timing.lock().unwrap().settle += started.elapsed().saturating_sub(open_elapsed);
     result
 }
 
@@ -501,7 +527,10 @@ unsafe fn publish(hwnd: HWND, shared: &WinTxShared) -> Result<(), String> {
             validated = Some(sequence);
         }
     }
-    OpenClipboard(Some(hwnd)).map_err(|e| format!("OpenClipboard failed: {e}"))?;
+    let open_started = Instant::now();
+    let open_result = OpenClipboard(Some(hwnd));
+    shared.timing.lock().unwrap().publish_open = open_started.elapsed();
+    open_result.map_err(|e| format!("OpenClipboard failed: {e}"))?;
     let result = (|| {
         if let Some(sequence) = validated {
             if sequence == 0 || sequence != GetClipboardSequenceNumber() {
@@ -583,13 +612,18 @@ fn on_timer(shared: &WinTxShared) {
         return;
     }
 
-    let (receipt, ownership_lost, injection_failed) = {
+    let (receipt, first_read, ownership_lost, injection_failed) = {
         let st = match shared.state.lock() {
             Ok(st) => st,
             Err(_) => return,
         };
         (
             st.any_receipt_after_injection(),
+            st.injected_at.and_then(|injected| {
+                st.receipts
+                    .iter()
+                    .find_map(|at| at.checked_duration_since(injected))
+            }),
             st.ownership_lost,
             st.injection_failed,
         )
@@ -640,6 +674,26 @@ fn on_timer(shared: &WinTxShared) {
     if shared.auto_submit && receipt && !injection_failed && matches!(&result, Ok(true)) {
         send_auto_submit(shared);
     }
+    let after_chord = shared
+        .chord_done_at
+        .lock()
+        .unwrap()
+        .map(|at| now.saturating_duration_since(at));
+    let timing = shared.timing.lock().unwrap();
+    let ms = |duration: Duration| duration.as_secs_f64() * 1000.0;
+    let keys = timing
+        .chord
+        .zip(timing.shift_hold)
+        .map(|(chord, hold)| ms(chord.saturating_sub(hold)));
+    log::debug!(
+        "[paste-profile] method={:?} clipboard={:?} fixed={} prepare_ms={:.3} ready_wait_ms={:.3} publish_ms={:.3} publish_open_ms={:.3} before_wait_ms={:.3} chord_ms={:?} shift_hold_ms={:?} key_calls_ms={keys:?} first_clipboard_read_ms={:?} after_chord_wait_ms={:?} settle_open_ms={:.3} settle_ms={:.3} settle_attempts={} settled={} total_ms={:.3}",
+        shared.paste_method, shared.clipboard_handling, shared.fixed_delay_after.is_some(),
+        ms(timing.prepare), ms(timing.ready_wait), ms(timing.publish), ms(timing.publish_open),
+        ms(timing.before), timing.chord.map(ms), timing.shift_hold.map(ms), first_read.map(ms),
+        after_chord.map(ms), ms(timing.settle_open), ms(timing.settle), timing.settle_attempts,
+        matches!(&result, Ok(true)), ms(shared.started.elapsed()),
+    );
+    drop(timing);
     if let Some(finished) = shared.finished.lock().unwrap().take() {
         let _ = finished.send(result);
     }
@@ -720,7 +774,10 @@ fn pump_thread(shared: Arc<WinTxShared>, ready: Sender<Result<(), String>>) {
             let _ = ready.send(Err("Cannot start the clipboard restore timer".into()));
             return;
         }
-        if let Err(e) = publish(hwnd, &shared) {
+        let publish_started = Instant::now();
+        let publication = publish(hwnd, &shared);
+        shared.timing.lock().unwrap().publish = publish_started.elapsed();
+        if let Err(e) = publication {
             destroy_window_and_shared(hwnd);
             let _ = ready.send(Err(e));
             return;
@@ -752,10 +809,19 @@ pub(crate) fn run(
     fixed_delays: Option<(Duration, Duration)>,
     settled: Option<Sender<Instant>>,
 ) -> Result<(), String> {
+    let started = Instant::now();
+    let transcript = unsafe { transcript_format(text)? };
+    let prepare = started.elapsed();
     let (finished_tx, finished_rx) = std::sync::mpsc::channel();
     let shared = Arc::new(WinTxShared {
         state: Mutex::new(TxState::new()),
-        transcript: Mutex::new(Some(unsafe { transcript_format(text)? })),
+        timing: Mutex::new(PasteTiming {
+            prepare,
+            ..PasteTiming::default()
+        }),
+        started,
+        paste_method: *paste_method,
+        transcript: Mutex::new(Some(transcript)),
         snapshot: Mutex::new(Vec::new()),
         owner: AtomicUsize::new(0),
         fixed_delay_after: fixed_delays.map(|(_, after)| after),
@@ -770,6 +836,7 @@ pub(crate) fn run(
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let shared_for_pump = shared.clone();
+    let ready_started = Instant::now();
     thread::spawn(move || pump_thread(shared_for_pump, ready_tx));
 
     // Wait until the transcript is actually published (or the worker reports
@@ -779,9 +846,17 @@ pub(crate) fn run(
         Ok(Err(error)) => return Err(error),
         Err(_) => return Err("reliable paste worker died before publishing".to_string()),
     }
+    let ready_wait = ready_started.elapsed();
+    let before_started = Instant::now();
     if let Some((before, _)) = fixed_delays {
         thread::sleep(before);
     }
+    let mut timing = shared.timing.lock().unwrap();
+    timing.ready_wait = ready_wait;
+    if fixed_delays.is_some() {
+        timing.before = before_started.elapsed();
+    }
+    drop(timing);
 
     // Mark injection *before* sending: enigo holds the chord for ~100ms and a
     // fast target may legitimately read while the chord is still held.
@@ -789,7 +864,16 @@ pub(crate) fn run(
     let current_owner = unsafe { GetClipboardOwner() };
     let expected_owner = shared.owner.load(Ordering::Acquire);
     let result = if current_owner.is_ok_and(|owner| owner.0 as usize == expected_owner) {
-        send_chord(enigo, paste_method)
+        let chord_started = Instant::now();
+        let sent = if *paste_method == PasteMethod::ShiftInsert {
+            crate::input::send_paste_shift_insert_timed(enigo, CHORD_HOLD_MS).map(Some)
+        } else {
+            send_chord(enigo, paste_method).map(|()| None)
+        };
+        let mut timing = shared.timing.lock().unwrap();
+        timing.chord = Some(chord_started.elapsed());
+        timing.shift_hold = sent.as_ref().ok().copied().flatten();
+        sent.map(|_| ())
     } else {
         Err("Clipboard changed before the paste shortcut was sent".into())
     };
