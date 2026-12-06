@@ -377,6 +377,12 @@ impl<'a> Preview<'a> {
             self.perf.blocked_preview_stitches += 1;
         }
         let selection = selection.filter(|range| {
+            // A changed hypothesis is temporary while a later window can
+            // still cover the last confirmed word. Re-anchor only after
+            // losing that audio, otherwise one bad pass creates a permanent gap.
+            if continuation.is_none() && origin < old_anchor {
+                return false;
+            }
             let start = continuation.map_or(words[range.start].start, |_| old_anchor);
             // Agreement of individual words can jump over a word that an
             // earlier pass heard. Stop before that unresolved interval.
