@@ -12,14 +12,15 @@ type Vad = "silero" | "earshot" | "gigaam" | "off";
 type Mode = "standard" | "auto" | "native_streaming" | "pseudo_streaming" | "vad_chunking";
 type Backend = "cpu" | "vulkan";
 type PhraseEnd = "gigaam" | "pause";
+type Feed = "live" | "fast" | "file";
 type Run = {
   model: Model; clip: Clip; vad: Vad; mode: Mode;
-  live: boolean; backend: Backend; context: number | null; phrase_end: PhraseEnd | null;
+  live: boolean; fast: boolean; backend: Backend; context: number | null; phrase_end: PhraseEnd | null;
 };
 type Outcome = {
   text: string; actual_mode: string; device: string; fallback: string | null;
   audio_ms: number; kept_ms: number; load_ms: number; vad_ms: number; decode_ms: number; first_text_ms: number | null;
-  total_ms: number; stop_to_text_ms: number; chunks: number | null;
+  total_ms: number; stop_to_text_ms: number | null; chunks: number | null;
   pause_ms: number | null;
   preview: { finalization: string; passes: number; skipped: number; confirmed_ms: number; reused_ms: number } | null;
 };
@@ -30,6 +31,11 @@ const modeLabels: Record<Mode, string> = {
   pseudo_streaming: "Sliding Window", vad_chunking: "VAD Chunking",
 };
 const vadLabels: Record<Vad, string> = { silero: "Silero", earshot: "Earshot", gigaam: "GigaAM", off: "Без VAD" };
+const feedLabels: Record<Feed, string> = {
+  live: "Имитация диктовки · Real-time",
+  fast: "Имитация диктовки · Fast Simulation",
+  file: "Файл целиком",
+};
 
 const useRuns = create<{ rows: Row[]; running: boolean; stopping: boolean; total: number }>(() => ({
   rows: [], running: false, stopping: false, total: 0,
@@ -45,7 +51,7 @@ async function runBatch(runs: Run[]) {
       try {
         const outcome = await invoke<Outcome>("benchmark_run", { case: {
           history_id: run.clip.history_id ?? null, path: run.clip.path ?? null, model: run.model.id,
-          vad: run.vad === "off" ? null : run.vad, mode: run.mode, live: run.live,
+          vad: run.vad === "off" ? null : run.vad, mode: run.mode, live: run.live, fast: run.fast,
           vulkan: run.backend === "vulkan", context_ms: run.context, phrase_end: run.phrase_end,
         } });
         row = { run, outcome };
@@ -96,7 +102,7 @@ export function BenchmarkLab() {
   const [modes, setModes] = useState<Mode[]>(["standard", "native_streaming"]);
   const [backends, setBackends] = useState<Backend[]>(["vulkan"]);
   const [contexts, setContexts] = useState([640]);
-  const [feeds, setFeeds] = useState(["live"]);
+  const [feeds, setFeeds] = useState<Feed[]>(["live"]);
   const [phraseEnds, setPhraseEnds] = useState<PhraseEnd[]>(["gigaam", "pause"]);
   const [error, setError] = useState("");
   const [logOpen, setLogOpen] = useState(false);
@@ -127,14 +133,15 @@ export function BenchmarkLab() {
     for (const clip of clips.filter((item) => selected.includes(item.key))) {
       for (const model of catalog?.models.filter((item) => engines.includes(item.engine) && models.includes(item.id)) ?? []) {
         for (const feed of feeds) for (const mode of modes) for (const vad of vads) for (const backend of backends) {
-          const live = feed === "live";
-          if (!live && mode !== "standard" && mode !== "vad_chunking") continue;
+          const live = feed !== "file";
+          const fast = feed === "fast";
+          if (feed !== "live" && mode !== "standard" && mode !== "vad_chunking") continue;
           if (mode === "native_streaming" && !model.streaming) continue;
           if (mode === "vad_chunking" && vad === "off") continue;
           const sizes = live && mode === "native_streaming" && model.engine === "audio.cpp" ? contexts : [null];
           const endings = live && mode === "vad_chunking" && vad === "gigaam" ? phraseEnds : [null];
           for (const context of sizes) for (const phrase_end of endings) {
-            cases.push({ clip, model, vad, mode, live, backend, context, phrase_end });
+            cases.push({ clip, model, vad, mode, live, fast, backend, context, phrase_end });
           }
         }
       }
@@ -159,7 +166,7 @@ export function BenchmarkLab() {
     pause: t("settings.preview.vad_end_pause", "After the configured pause"),
   };
   const label = (r: Run, outcome?: Outcome) => [r.model.name, vadLabels[r.vad], modeLabels[r.mode],
-    r.live ? "Диктовка" : "Файл", r.backend.toUpperCase(), r.context ? `${r.context} мс` : "",
+    feedLabels[r.fast ? "fast" : r.live ? "live" : "file"], r.backend.toUpperCase(), r.context ? `${r.context} мс` : "",
     r.phrase_end ? phraseEndLabels[r.phrase_end] : "", outcome?.pause_ms ? `${outcome.pause_ms} мс` : "",
   ].filter(Boolean).join(" · ");
   const fullLog = () => JSON.stringify(rows, null, 2);
@@ -196,11 +203,11 @@ export function BenchmarkLab() {
         <Choices title="Детектор речи" items={choices(vadLabels).filter(({ value }) => value !== "gigaam" || catalog?.gigaam_vad)}
           selected={vads} change={setVads} disabled={running} />
         <Choices title="Распознавание" items={choices(modeLabels)} selected={modes} change={setModes} disabled={running} />
-        {modes.includes("vad_chunking") && feeds.includes("live") && vads.includes("gigaam") && catalog?.gigaam_vad && (
+        {modes.includes("vad_chunking") && (feeds.includes("live") || feeds.includes("fast")) && vads.includes("gigaam") && catalog?.gigaam_vad && (
           <Choices title={t("settings.preview.vad_end_method", "Insert phrases")} items={choices(phraseEndLabels)}
             selected={phraseEnds} change={setPhraseEnds} disabled={running} />
         )}
-        <Choices title="Подача аудио" items={[{ value: "live", label: "Имитация диктовки" }, { value: "file", label: "Файл целиком" }]}
+        <Choices title="Подача аудио" items={choices(feedLabels)}
           selected={feeds} change={setFeeds} disabled={running} />
         <Choices title="Вычисление" items={choices<Backend>({ cpu: "CPU", vulkan: "Vulkan" }).filter(({ value }) => value === "cpu" || catalog?.vulkan)}
           selected={backends} change={setBackends} disabled={running} />
@@ -239,7 +246,7 @@ export function BenchmarkLab() {
                   </td>
                   <td>{outcome ? `${outcome.actual_mode} · ${outcome.device}${outcome.fallback ? ` · ${outcome.fallback}` : ""}` : "Ошибка"}</td>
                   {[outcome?.load_ms, outcome?.vad_ms, outcome?.decode_ms, outcome?.total_ms, outcome?.stop_to_text_ms].map((v, j) =>
-                    <td className="text-right whitespace-nowrap pl-2" key={j}>{v === undefined ? "—" : `${Math.round(v)} мс`}</td>
+                    <td className="text-right whitespace-nowrap pl-2" key={j}>{v == null ? "—" : `${Math.round(v)} мс`}</td>
                   )}
                 </tr>
               ))}</tbody>

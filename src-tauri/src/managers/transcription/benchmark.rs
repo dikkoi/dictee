@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::{ensure, Result};
 use handy_recorder::{AudioChunk, Sink};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use specta::Type;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -48,6 +49,8 @@ pub struct BenchmarkCase {
     vad: Option<VadBackend>,
     mode: RecognitionMode,
     live: bool,
+    #[serde(default)]
+    fast: bool,
     vulkan: bool,
     context_ms: Option<u16>,
     phrase_end: Option<PhraseEnd>,
@@ -68,14 +71,19 @@ pub struct BenchmarkResult {
     fallback: Option<String>,
     audio_ms: f64,
     kept_ms: f64,
+    kept_samples: usize,
+    pcm_sha256: String,
+    fast: bool,
     load_ms: f64,
     warmup_ms: Option<f64>,
     vad_ms: f64,
     decode_ms: f64,
     first_text_ms: Option<f64>,
     total_ms: f64,
-    stop_to_text_ms: f64,
+    stop_to_text_ms: Option<f64>,
     chunks: Option<usize>,
+    boundary_samples: Option<Vec<usize>>,
+    decoded_at_boundaries: Option<usize>,
     pause_ms: Option<u32>,
     preview: Option<BenchmarkPreview>,
 }
@@ -193,6 +201,16 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
+fn pcm_sha256(parts: impl IntoIterator<Item = impl AsRef<[f32]>>) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        for sample in part.as_ref() {
+            hash.update(sample.to_le_bytes());
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+
 enum CaptureEvent {
     Samples(Vec<f32>),
     Boundary(usize),
@@ -213,6 +231,10 @@ fn execute(
         "VAD Chunking requires a detector"
     );
     let live_chunks = case.live && case.mode == RecognitionMode::VadChunking;
+    ensure!(
+        !case.fast || (case.live && (case.mode == RecognitionMode::Standard || live_chunks)),
+        "Fast Simulation is available for live Standard and VAD Chunking"
+    );
     ensure!(
         case.phrase_end.is_none() || (live_chunks && case.vad == Some(VadBackend::Gigaam)),
         "Phrase ending can be selected for live VAD Chunking with GigaAM"
@@ -311,10 +333,11 @@ fn execute(
     let started = Instant::now();
     let mut perf = LivePerf::default();
     let mut vad_ms = 0.0;
-    let mut chunks = None;
-    let kept_ms;
+    let chunks;
+    let kept_samples;
+    let fingerprint;
     let mut decode_ms = 0.0;
-    let mut boundaries = 0;
+    let mut boundary_samples = live_chunks.then(Vec::new);
     let (outcome, stop) = if case.live {
         let native = settings
             .preview
@@ -378,8 +401,10 @@ fn execute(
         let mut offset = 0;
         for block in pcm.chunks(frame) {
             offset += block.len();
-            let deadline = start_audio + Duration::from_secs_f64(offset as f64 / 16_000.0);
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            if !case.fast {
+                let deadline = start_audio + Duration::from_secs_f64(offset as f64 / 16_000.0);
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            }
             if let Some(sink) = &mut sink {
                 let start = Instant::now();
                 let mut padded = vec![0.0; frame];
@@ -399,7 +424,9 @@ fn execute(
                             }
                         }
                         CaptureEvent::Boundary(end) => {
-                            boundaries += 1;
+                            if let Some(boundaries) = &mut boundary_samples {
+                                boundaries.push(end);
+                            }
                             if let Some(live) = &mut live {
                                 live.boundary(end);
                             }
@@ -415,10 +442,9 @@ fn execute(
         }
         let stop = start_audio + Duration::from_secs_f64(pcm.len() as f64 / 16000.0);
         let filtered = sink.map_or(pcm, |s| s.finish().samples);
-        kept_ms = filtered.len() as f64 / 16.0;
-        if live_chunks {
-            chunks = Some(boundaries);
-        }
+        kept_samples = filtered.len();
+        fingerprint = pcm_sha256([&filtered]);
+        chunks = boundary_samples.as_ref().map(Vec::len);
         let result = match live {
             Some(live) => live.finish(&filtered, &mut perf).map_err(engine_error)?,
             None => None,
@@ -489,7 +515,8 @@ fn execute(
             vec![pcm]
         };
         vad_ms = ms(segmentation.elapsed());
-        kept_ms = parts.iter().map(Vec::len).sum::<usize>() as f64 / 16.0;
+        kept_samples = parts.iter().map(Vec::len).sum();
+        fingerprint = pcm_sha256(parts.iter());
         chunks = Some(parts.len());
         let mut transcripts = Vec::new();
         let decode_started = Instant::now();
@@ -520,7 +547,8 @@ fn execute(
         paragraphs,
     );
     let total_ms = ms(started.elapsed());
-    let final_ms = ms(stop.elapsed());
+    let final_ms = (!case.fast).then(|| ms(stop.elapsed()));
+    let kept_ms = kept_samples as f64 / 16.0;
     let result = BenchmarkResult {
         text,
         actual_mode: perf
@@ -531,14 +559,23 @@ fn execute(
         fallback: perf.fallback.map(str::to_owned),
         audio_ms,
         kept_ms,
+        kept_samples,
+        pcm_sha256: fingerprint,
+        fast: case.fast,
         load_ms,
         warmup_ms,
         vad_ms,
         decode_ms,
-        first_text_ms: perf.native_first_text.or(perf.preview.first_text).map(ms),
+        first_text_ms: perf
+            .native_first_text
+            .or(perf.preview.first_text)
+            .filter(|_| !case.fast)
+            .map(ms),
         total_ms,
         stop_to_text_ms: final_ms,
         chunks,
+        boundary_samples,
+        decoded_at_boundaries: live_chunks.then(|| perf.preview.passes()),
         pause_ms,
         preview: pseudo.then(|| BenchmarkPreview {
             finalization: settings.preview.finalization,
@@ -555,9 +592,9 @@ fn execute(
                 .collect(),
         }),
     };
-    log::info!("Benchmark | model={} vad={:?} requested={:?} actual={} device={} context={:?} live={} audio={:.0}ms kept={:.0}ms load={:.1}ms vad={:.1}ms total={:.1}ms finish={:.1}ms chunks={:?} phrase_end={:?} pause_ms={:?} fallback={:?}",
+    log::info!("Benchmark | model={} vad={:?} requested={:?} actual={} device={} context={:?} live={} fast={} audio={:.0}ms kept={:.0}ms load={:.1}ms vad={:.1}ms total={:.1}ms finish_ms={:?} chunks={:?} phrase_end={:?} pause_ms={:?} fallback={:?}",
         case.model, case.vad, case.mode, result.actual_mode, result.device, case.context_ms,
-        case.live, audio_ms, kept_ms, load_ms, vad_ms, total_ms, final_ms, chunks, case.phrase_end, pause_ms, result.fallback);
+        case.live, case.fast, audio_ms, kept_ms, load_ms, vad_ms, total_ms, final_ms, chunks, case.phrase_end, pause_ms, result.fallback);
     Ok(result)
 }
 
