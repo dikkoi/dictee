@@ -46,7 +46,6 @@ pub(super) struct Preview<'a> {
     window_ms: u32,
     interval_ms: u32,
     started: Instant,
-    emitted: bool,
     perf: PreviewPerf,
     script: PreviewScript,
 }
@@ -100,7 +99,6 @@ impl<'a> Preview<'a> {
             window_ms: tuning.window_ms,
             interval_ms: tuning.interval_ms,
             started,
-            emitted: false,
             perf: PreviewPerf::default(),
         }
     }
@@ -220,8 +218,18 @@ impl<'a> Preview<'a> {
         if self.finalization == PreviewFinalization::FullQuality {
             return fallback("full_quality_selected");
         }
+        if perf.preview.passes() == 0 {
+            return fallback("preview_no_passes");
+        }
         if self.committed.is_empty() || self.anchor == 0 {
-            return fallback("no_confirmed_prefix");
+            return fallback(if matches!(
+                self.setup.run_options.timestamps,
+                TimestampKind::Word | TimestampKind::Token
+            ) {
+                "no_confirmed_prefix"
+            } else {
+                "model_has_no_word_timestamps"
+            });
         }
         if self.received > audio.len() || self.anchor > self.received {
             return fallback("preview_audio_mismatch");
@@ -401,15 +409,15 @@ impl<'a> Preview<'a> {
                 .join(" ")
         };
         self.previous = words;
+        if self.perf.first_text.is_none()
+            && !self.stopped.load(Ordering::Acquire)
+            && (!self.committed.is_empty() || !tentative.trim().is_empty())
+        {
+            let elapsed = self.started.elapsed();
+            self.perf.first_text = Some(elapsed);
+            log::debug!("First preview text after {} ms", elapsed.as_millis());
+        }
         if self.visible && !self.stopped.load(Ordering::Acquire) {
-            if !self.emitted && (!self.committed.is_empty() || !tentative.trim().is_empty()) {
-                self.emitted = true;
-                self.perf.first_text = Some(self.started.elapsed());
-                log::debug!(
-                    "First preview text after {} ms",
-                    self.started.elapsed().as_millis()
-                );
-            }
             let (committed, tentative) = self.script.convert(&self.committed, &tentative);
             let tentative = if !self.boundary_verified && !recovered && !tentative.is_empty() {
                 format!("… {tentative}")

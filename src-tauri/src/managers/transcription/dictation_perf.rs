@@ -46,6 +46,10 @@ pub(super) struct PreviewPerf {
 }
 
 impl PreviewPerf {
+    pub(super) fn passes(&self) -> usize {
+        self.wall_ms.len()
+    }
+
     pub(super) fn pass_total_ms(&self) -> f64 {
         self.wall_ms.iter().sum()
     }
@@ -164,7 +168,7 @@ impl DictationPerf {
             self.device.as_deref().unwrap_or("n/a"),
             seconds(self.raw_samples), seconds(self.vad_samples),
             self.live.fallback.unwrap_or("-"), millis(first_text),
-            preview.wall_ms.len(), preview.skipped, avg, median, max, p95,
+            preview.passes(), preview.skipped, avg, median, max, p95,
             seconds(preview.work.samples),
             number((!preview.work.timings_missing && preview.work.samples > 0).then_some(preview.work.model_ms)),
             work_rtf(&preview.work),

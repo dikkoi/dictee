@@ -162,6 +162,12 @@ impl<'a> LiveSession<'a> {
         delivery
             .perf
             .record_chunk(started.elapsed(), chunks.take_work(), confirmed);
+        if confirmed > 0 {
+            delivery
+                .perf
+                .first_text
+                .get_or_insert_with(|| delivery.started.elapsed());
+        }
         if delivery.visible && confirmed > 0 {
             let settings = get_settings(&delivery.tm.app_handle);
             let Some(setup) = chunks.ready_setup() else {
@@ -172,10 +178,6 @@ impl<'a> LiveSession<'a> {
                 &setup.output_language(&settings, None),
             );
             let (text, _) = script.convert(&chunks.closed_text(delivery.paragraphs), "");
-            delivery
-                .perf
-                .first_text
-                .get_or_insert_with(|| delivery.started.elapsed());
             emit_stream_text(
                 &delivery.tm.app_handle,
                 &text,

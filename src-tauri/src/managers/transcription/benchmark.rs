@@ -20,7 +20,9 @@ use crate::engine_supervisor::{DeviceSelector, EngineSupervisor, LoadSpec};
 use crate::managers::audio::{create_capture_vad, create_detector};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::{audio_cpp_dir, AUDIO_CPP_MODEL};
-use crate::settings::{get_settings, RecognitionMode, RecognitionOutput, VadBackend};
+use crate::settings::{
+    get_settings, PreviewFinalization, RecognitionMode, RecognitionOutput, VadBackend,
+};
 use transcribe_cpp::Backend;
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -48,6 +50,14 @@ pub struct BenchmarkCase {
     live: bool,
     vulkan: bool,
     context_ms: Option<u16>,
+    phrase_end: Option<PhraseEnd>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+enum PhraseEnd {
+    Gigaam,
+    Pause,
 }
 
 #[derive(Serialize, Type)]
@@ -59,12 +69,24 @@ pub struct BenchmarkResult {
     audio_ms: f64,
     kept_ms: f64,
     load_ms: f64,
+    warmup_ms: Option<f64>,
     vad_ms: f64,
     decode_ms: f64,
     first_text_ms: Option<f64>,
     total_ms: f64,
     stop_to_text_ms: f64,
     chunks: Option<usize>,
+    pause_ms: Option<u32>,
+    preview: Option<BenchmarkPreview>,
+}
+
+#[derive(Serialize, Type)]
+struct BenchmarkPreview {
+    finalization: PreviewFinalization,
+    passes: usize,
+    skipped: u64,
+    confirmed_ms: f64,
+    reused_ms: f64,
 }
 
 #[tauri::command]
@@ -188,6 +210,11 @@ fn execute(
         case.mode != RecognitionMode::VadChunking || case.vad.is_some(),
         "VAD Chunking requires a detector"
     );
+    let live_chunks = case.live && case.mode == RecognitionMode::VadChunking;
+    ensure!(
+        case.phrase_end.is_none() || (live_chunks && case.vad == Some(VadBackend::Gigaam)),
+        "Phrase ending can be selected for live VAD Chunking with GigaAM"
+    );
     let audio_cpp = case.model == AUDIO_CPP_MODEL;
     let context_supported = audio_cpp && case.live && case.mode == RecognitionMode::NativeStreaming;
     ensure!(
@@ -239,6 +266,12 @@ fn execute(
     settings.preview.enabled = true;
     settings.preview.recognition = case.mode;
     settings.preview.output = RecognitionOutput::BackgroundRecognition;
+    if let Some(phrase_end) = case.phrase_end {
+        settings.preview.vad_gigaam_endpoint = matches!(phrase_end, PhraseEnd::Gigaam);
+    }
+    let pause_ms = (live_chunks
+        && !(settings.vad_backend == VadBackend::Gigaam && settings.preview.vad_gigaam_endpoint))
+        .then(|| settings.preview.vad_pause_ms());
 
     let load = Instant::now();
     let info = tm
@@ -258,6 +291,20 @@ fn execute(
         case.mode != RecognitionMode::NativeStreaming || info.capabilities.supports_streaming,
         "This model does not support native streaming"
     );
+    let pseudo = case.live
+        && settings
+            .preview
+            .pseudo(info.capabilities.supports_streaming);
+    let warmup_ms = if pseudo && info.on_gpu {
+        let warmup = Instant::now();
+        ensure!(
+            tm.warmup_loaded(Arc::default()).map_err(engine_error)?,
+            "Could not warm up the GPU for Sliding Window"
+        );
+        Some(ms(warmup.elapsed()))
+    } else {
+        None
+    };
     let audio_ms = pcm.len() as f64 / 16.0;
     let started = Instant::now();
     let mut perf = LivePerf::default();
@@ -267,14 +314,10 @@ fn execute(
     let mut decode_ms = 0.0;
     let mut boundaries = 0;
     let (outcome, stop) = if case.live {
-        let pause = case.mode == RecognitionMode::VadChunking;
         let native = settings
             .preview
             .native(info.capabilities.supports_streaming);
-        let pseudo = settings
-            .preview
-            .pseudo(info.capabilities.supports_streaming);
-        let mode = if pause {
+        let mode = if live_chunks {
             LiveDecode::VadChunks
         } else if native {
             LiveDecode::Stream
@@ -294,18 +337,13 @@ fn execute(
             Some(&settings),
         );
         ensure!(
-            mode == LiveDecode::None || live.is_some(),
+            (mode == LiveDecode::None && !pseudo) || live.is_some(),
             "Could not start the selected live mode"
         );
-        let policy = if pause
-            && settings.vad_backend == VadBackend::Gigaam
-            && settings.preview.vad_gigaam_endpoint
-        {
+        let policy = if let Some(pause_ms) = pause_ms {
+            VadPolicy::Pauses { pause_ms }
+        } else if live_chunks {
             VadPolicy::GigaamPauses
-        } else if pause {
-            VadPolicy::Pauses {
-                pause_ms: settings.preview.vad_pause_ms(),
-            }
         } else if native {
             VadPolicy::Streaming
         } else {
@@ -376,7 +414,7 @@ fn execute(
         let stop = start_audio + Duration::from_secs_f64(pcm.len() as f64 / 16000.0);
         let filtered = sink.map_or(pcm, |s| s.finish().samples);
         kept_ms = filtered.len() as f64 / 16.0;
-        if pause {
+        if live_chunks {
             chunks = Some(boundaries);
         }
         let result = match live {
@@ -387,7 +425,11 @@ fn execute(
         let outcome = match result {
             Some(result) => result,
             None => {
-                if case.mode != RecognitionMode::Standard && case.mode != RecognitionMode::Auto {
+                let full_quality =
+                    pseudo && settings.preview.finalization == PreviewFinalization::FullQuality;
+                if !full_quality
+                    && !matches!(case.mode, RecognitionMode::Standard | RecognitionMode::Auto)
+                {
                     perf.fallback.get_or_insert("batch_after_live");
                 }
                 let batch_started = Instant::now();
@@ -488,16 +530,25 @@ fn execute(
         audio_ms,
         kept_ms,
         load_ms,
+        warmup_ms,
         vad_ms,
         decode_ms,
         first_text_ms: perf.native_first_text.or(perf.preview.first_text).map(ms),
         total_ms,
         stop_to_text_ms: final_ms,
         chunks,
+        pause_ms,
+        preview: pseudo.then(|| BenchmarkPreview {
+            finalization: settings.preview.finalization,
+            passes: perf.preview.passes(),
+            skipped: perf.preview.skipped,
+            confirmed_ms: perf.preview.confirmed_samples as f64 / 16.0,
+            reused_ms: perf.preview.reused_samples as f64 / 16.0,
+        }),
     };
-    log::info!("Benchmark | model={} vad={:?} requested={:?} actual={} device={} context={:?} live={} audio={:.0}ms kept={:.0}ms load={:.1}ms vad={:.1}ms total={:.1}ms finish={:.1}ms chunks={:?} fallback={:?}",
+    log::info!("Benchmark | model={} vad={:?} requested={:?} actual={} device={} context={:?} live={} audio={:.0}ms kept={:.0}ms load={:.1}ms vad={:.1}ms total={:.1}ms finish={:.1}ms chunks={:?} phrase_end={:?} pause_ms={:?} fallback={:?}",
         case.model, case.vad, case.mode, result.actual_mode, result.device, case.context_ms,
-        case.live, audio_ms, kept_ms, load_ms, vad_ms, total_ms, final_ms, chunks, result.fallback);
+        case.live, audio_ms, kept_ms, load_ms, vad_ms, total_ms, final_ms, chunks, case.phrase_end, pause_ms, result.fallback);
     Ok(result)
 }
 

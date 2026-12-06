@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import { commands } from "@/bindings";
 
@@ -10,14 +11,17 @@ type Clip = { key: string; title: string; history_id?: number; path?: string };
 type Vad = "silero" | "earshot" | "gigaam" | "off";
 type Mode = "standard" | "auto" | "native_streaming" | "pseudo_streaming" | "vad_chunking";
 type Backend = "cpu" | "vulkan";
+type PhraseEnd = "gigaam" | "pause";
 type Run = {
   model: Model; clip: Clip; vad: Vad; mode: Mode;
-  live: boolean; backend: Backend; context: number | null;
+  live: boolean; backend: Backend; context: number | null; phrase_end: PhraseEnd | null;
 };
 type Outcome = {
   text: string; actual_mode: string; device: string; fallback: string | null;
   audio_ms: number; kept_ms: number; load_ms: number; vad_ms: number; decode_ms: number; first_text_ms: number | null;
   total_ms: number; stop_to_text_ms: number; chunks: number | null;
+  pause_ms: number | null;
+  preview: { finalization: string; passes: number; skipped: number; confirmed_ms: number; reused_ms: number } | null;
 };
 type Row = { run: Run; outcome?: Outcome; error?: string };
 
@@ -42,7 +46,7 @@ async function runBatch(runs: Run[]) {
         const outcome = await invoke<Outcome>("benchmark_run", { case: {
           history_id: run.clip.history_id ?? null, path: run.clip.path ?? null, model: run.model.id,
           vad: run.vad === "off" ? null : run.vad, mode: run.mode, live: run.live,
-          vulkan: run.backend === "vulkan", context_ms: run.context,
+          vulkan: run.backend === "vulkan", context_ms: run.context, phrase_end: run.phrase_end,
         } });
         row = { run, outcome };
       } catch (error) {
@@ -82,6 +86,7 @@ function Choices<T extends string | number>({ title, items, selected, change, di
 }
 
 export function BenchmarkLab() {
+  const { t } = useTranslation();
   const [catalog, setCatalog] = useState<Catalog>();
   const [clips, setClips] = useState<Clip[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -92,6 +97,7 @@ export function BenchmarkLab() {
   const [backends, setBackends] = useState<Backend[]>(["vulkan"]);
   const [contexts, setContexts] = useState([640]);
   const [feeds, setFeeds] = useState(["live"]);
+  const [phraseEnds, setPhraseEnds] = useState<PhraseEnd[]>(["gigaam", "pause"]);
   const [error, setError] = useState("");
   const [logOpen, setLogOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -126,12 +132,15 @@ export function BenchmarkLab() {
           if (mode === "native_streaming" && !model.streaming) continue;
           if (mode === "vad_chunking" && vad === "off") continue;
           const sizes = live && mode === "native_streaming" && model.engine === "audio.cpp" ? contexts : [null];
-          for (const context of sizes) cases.push({ clip, model, vad, mode, live, backend, context });
+          const endings = live && mode === "vad_chunking" && vad === "gigaam" ? phraseEnds : [null];
+          for (const context of sizes) for (const phrase_end of endings) {
+            cases.push({ clip, model, vad, mode, live, backend, context, phrase_end });
+          }
         }
       }
     }
     return cases;
-  }, [catalog, clips, selected, engines, models, feeds, modes, vads, backends, contexts]);
+  }, [catalog, clips, selected, engines, models, feeds, modes, vads, backends, contexts, phraseEnds]);
 
   async function importWav() {
     try {
@@ -145,8 +154,14 @@ export function BenchmarkLab() {
     } catch (reason) { setError(String(reason)); }
   }
 
-  const label = (r: Run) => [r.model.name, vadLabels[r.vad], modeLabels[r.mode],
-    r.live ? "Диктовка" : "Файл", r.backend.toUpperCase(), r.context ? `${r.context} мс` : ""].filter(Boolean).join(" · ");
+  const phraseEndLabels: Record<PhraseEnd, string> = {
+    gigaam: t("settings.preview.vad_end_gigaam", "At GigaAM phrase boundaries"),
+    pause: t("settings.preview.vad_end_pause", "After the configured pause"),
+  };
+  const label = (r: Run, outcome?: Outcome) => [r.model.name, vadLabels[r.vad], modeLabels[r.mode],
+    r.live ? "Диктовка" : "Файл", r.backend.toUpperCase(), r.context ? `${r.context} мс` : "",
+    r.phrase_end ? phraseEndLabels[r.phrase_end] : "", outcome?.pause_ms ? `${outcome.pause_ms} мс` : "",
+  ].filter(Boolean).join(" · ");
   const fullLog = () => JSON.stringify(rows, null, 2);
   const download = async () => {
     setExporting(true);
@@ -181,6 +196,10 @@ export function BenchmarkLab() {
         <Choices title="Детектор речи" items={choices(vadLabels).filter(({ value }) => value !== "gigaam" || catalog?.gigaam_vad)}
           selected={vads} change={setVads} disabled={running} />
         <Choices title="Распознавание" items={choices(modeLabels)} selected={modes} change={setModes} disabled={running} />
+        {modes.includes("vad_chunking") && feeds.includes("live") && vads.includes("gigaam") && catalog?.gigaam_vad && (
+          <Choices title={t("settings.preview.vad_end_method", "Insert phrases")} items={choices(phraseEndLabels)}
+            selected={phraseEnds} change={setPhraseEnds} disabled={running} />
+        )}
         <Choices title="Подача аудио" items={[{ value: "live", label: "Имитация диктовки" }, { value: "file", label: "Файл целиком" }]}
           selected={feeds} change={setFeeds} disabled={running} />
         <Choices title="Вычисление" items={choices<Backend>({ cpu: "CPU", vulkan: "Vulkan" }).filter(({ value }) => value === "cpu" || catalog?.vulkan)}
@@ -214,7 +233,7 @@ export function BenchmarkLab() {
               <tbody>{rows.map(({ run, outcome, error }, i) => (
                 <tr className="border-b border-line" key={i}>
                   <td className="py-2 pr-3">
-                    <details><summary>{run.clip.title}</summary><p>{label(run)}</p>
+                    <details><summary>{run.clip.title}</summary><p>{label(run, outcome)}</p>
                       <p className="whitespace-pre-wrap">{outcome?.text ?? error}</p>
                     </details>
                   </td>

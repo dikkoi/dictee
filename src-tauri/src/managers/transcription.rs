@@ -786,12 +786,24 @@ impl TranscriptionManager {
         {
             return;
         }
-        let generation = self.engine.worker_generation();
         let Some(info) = self.engine.loaded() else {
             return;
         };
-        let mark = self.engine.cancel_mark();
         let started = Instant::now();
+        match self.warmup_loaded(stopped) {
+            Ok(true) => debug!(
+                "Model warmup on {} finished in {} ms",
+                info.device,
+                started.elapsed().as_millis()
+            ),
+            Ok(false) => {}
+            Err(error) => debug!("Model warmup on {} failed: {error}", info.device),
+        }
+    }
+
+    fn warmup_loaded(&self, stopped: Arc<AtomicBool>) -> Result<bool, EngineError> {
+        let generation = self.engine.worker_generation();
+        let mark = self.engine.cancel_mark();
         // Synthetic PCM warms the encoder without retaining any microphone input.
         let pcm = (0..32_000)
             .map(|i| {
@@ -799,18 +811,9 @@ impl TranscriptionManager {
                 (t * 180.0 * std::f32::consts::TAU).sin() * 0.015
             })
             .collect();
-        match self
-            .engine
+        self.engine
             .try_preview(pcm, RunOptions::default(), mark, generation, stopped, true)
-        {
-            Ok(Some(_)) => debug!(
-                "Model warmup on {} finished in {} ms",
-                info.device,
-                started.elapsed().as_millis()
-            ),
-            Ok(None) => {}
-            Err(error) => debug!("Model warmup on {} failed: {error}", info.device),
-        }
+            .map(|result| result.is_some())
     }
 
     /// Starts loading the model in the background unless it's loaded or
