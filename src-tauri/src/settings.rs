@@ -527,6 +527,8 @@ pub struct AppSettings {
     pub paste_delay_ms: u64,
     #[serde(default = "default_paste_delay_after_ms")]
     pub paste_delay_after_ms: u64,
+    #[serde(default = "default_paste_chord_hold_ms")]
+    pub paste_chord_hold_ms: u64,
     /// Debug-gated ("beta") receipt-sequenced paste: restore the clipboard only
     /// after the target app actually reads the transcript, instead of after a
     /// fixed delay. See `paste_tx`. macOS and Windows only.
@@ -687,6 +689,10 @@ fn default_word_correction_threshold() -> f64 {
 
 fn default_paste_delay_ms() -> u64 {
     60
+}
+
+pub(crate) fn default_paste_chord_hold_ms() -> u64 {
+    100
 }
 
 fn default_paste_delay_after_ms() -> u64 {
@@ -1074,6 +1080,7 @@ pub fn get_default_settings() -> AppSettings {
         show_tray_icon: default_show_tray_icon(),
         paste_delay_ms: default_paste_delay_ms(),
         paste_delay_after_ms: default_paste_delay_after_ms(),
+        paste_chord_hold_ms: default_paste_chord_hold_ms(),
         reliable_paste: false,
         typing_tool: default_typing_tool(),
         external_script_path: None,

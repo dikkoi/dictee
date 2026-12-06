@@ -301,7 +301,11 @@ pub(super) fn run(
     if let Ok(mut st) = state.lock() {
         st.injected_at = Some(Instant::now());
     }
-    match send_chord(enigo, paste_method) {
+    match send_chord(
+        enigo,
+        paste_method,
+        crate::settings::default_paste_chord_hold_ms(),
+    ) {
         Ok(()) => {
             info!("[reliable-paste] paste chord sent ({paste_method:?})");
         }

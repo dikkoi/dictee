@@ -156,28 +156,17 @@ pub(crate) fn evaluate(state: &TxState, now: Instant) -> WaitDecision {
     WaitDecision::KeepWaiting
 }
 
-/// Modifier hold for the receipt-sequenced chord, kept at parity with the
-/// legacy path (100ms) for the beta: that hold was added in #165 because real
-/// users' systems dropped chords released too quickly, and the beta should
-/// validate the receipt mechanism without changing a second variable.
-///
-/// Once receipts are proven in the field this becomes a safe tuning knob — a
-/// chord the target never recognizes produces no receipt and is logged ("no
-/// read within timeout") rather than failing silently, so a shorter hold
-/// (measured working at 10ms on a fast machine, cutting visible latency from
-/// ~110ms to ~20ms) can be tried as its own experiment later.
-const CHORD_HOLD_MS: u64 = 100;
-
 /// Sends the platform paste chord for the configured method.
 pub(crate) fn send_chord(
     enigo: &mut enigo::Enigo,
     paste_method: &crate::settings::PasteMethod,
+    hold_ms: u64,
 ) -> Result<(), String> {
     use crate::settings::PasteMethod;
     match paste_method {
-        PasteMethod::CtrlV => crate::input::send_paste_ctrl_v(enigo, CHORD_HOLD_MS),
-        PasteMethod::CtrlShiftV => crate::input::send_paste_ctrl_shift_v(enigo, CHORD_HOLD_MS),
-        PasteMethod::ShiftInsert => crate::input::send_paste_shift_insert(enigo, CHORD_HOLD_MS),
+        PasteMethod::CtrlV => crate::input::send_paste_ctrl_v(enigo, hold_ms),
+        PasteMethod::CtrlShiftV => crate::input::send_paste_ctrl_shift_v(enigo, hold_ms),
+        PasteMethod::ShiftInsert => crate::input::send_paste_shift_insert(enigo, hold_ms),
         other => Err(format!(
             "Invalid paste method for clipboard paste: {:?}",
             other

@@ -984,6 +984,18 @@ pub fn change_paste_delay_after_ms_setting(app: AppHandle, ms: u64) -> Result<()
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_paste_chord_hold_ms_setting(app: AppHandle, ms: u64) -> Result<(), String> {
+    if ms > settings::default_paste_chord_hold_ms() {
+        return Err("Paste modifier hold must be between 0 and 100 ms".into());
+    }
+    let mut settings = settings::get_settings(&app);
+    settings.paste_chord_hold_ms = ms;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_reliable_paste_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.reliable_paste = enabled;

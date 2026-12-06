@@ -193,7 +193,9 @@ pub fn send_paste_ctrl_v(enigo: &mut Enigo, hold_ms: u64) -> Result<(), String> 
         .key(v_key_code, enigo::Direction::Click)
         .map_err(|e| format!("Failed to click V key: {}", e))?;
 
-    std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+    if hold_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+    }
 
     enigo
         .key(modifier_key, enigo::Direction::Release)
@@ -225,7 +227,9 @@ pub fn send_paste_ctrl_shift_v(enigo: &mut Enigo, hold_ms: u64) -> Result<(), St
         .key(v_key_code, enigo::Direction::Click)
         .map_err(|e| format!("Failed to click V key: {}", e))?;
 
-    std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+    if hold_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+    }
 
     enigo
         .key(Key::Shift, enigo::Direction::Release)
@@ -267,7 +271,9 @@ pub(crate) fn send_paste_shift_insert_timed(
         .map_err(|e| format!("Failed to click Insert key: {}", e))?;
 
     let hold = std::time::Instant::now();
-    std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+    if hold_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+    }
     let held = hold.elapsed();
 
     enigo

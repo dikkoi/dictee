@@ -856,6 +856,10 @@
         "title": "Paste Delay (After)",
         "description": "Delay (in milliseconds) after the paste keystroke, before restoring your previous clipboard. Increase if your old clipboard content is being pasted instead of the transcription."
       },
+      "pasteChordHold": {
+        "title": "Paste Modifier Hold",
+        "description": "Time to hold Ctrl or Shift after sending the main key in Ctrl+V, Ctrl+Shift+V, and Shift+Insert. At 0 ms the modifier is released without an added wait."
+      },
       "holdThreshold": {
         "title": "Hold Threshold",
         "description": "Auto mode only: how long (in milliseconds) the shortcut must be held before it counts as a hold instead of a tap. Lower if short holds keep leaving recording on; raise if deliberate taps get treated as holds."

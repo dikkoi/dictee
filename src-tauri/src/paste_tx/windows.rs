@@ -28,7 +28,7 @@ use windows::Win32::Foundation::{
     SetLastError, ERROR_SUCCESS, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
 
-use super::{evaluate, send_chord, TxState, WaitDecision, CHORD_HOLD_MS};
+use super::{evaluate, send_chord, TxState, WaitDecision};
 use crate::clipboard::send_return_key;
 use crate::input::EnigoState;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
@@ -806,6 +806,7 @@ pub(crate) fn run(
     auto_submit: bool,
     auto_submit_key: AutoSubmitKey,
     clipboard_handling: ClipboardHandling,
+    hold_ms: u64,
     fixed_delays: Option<(Duration, Duration)>,
     settled: Option<Sender<Instant>>,
 ) -> Result<(), String> {
@@ -858,7 +859,7 @@ pub(crate) fn run(
     }
     drop(timing);
 
-    // Mark injection *before* sending: enigo holds the chord for ~100ms and a
+    // Mark injection *before* sending: enigo holds the chord and a
     // fast target may legitimately read while the chord is still held.
     shared.state.lock().unwrap().injected_at = Some(Instant::now());
     let current_owner = unsafe { GetClipboardOwner() };
@@ -866,9 +867,9 @@ pub(crate) fn run(
     let result = if current_owner.is_ok_and(|owner| owner.0 as usize == expected_owner) {
         let chord_started = Instant::now();
         let sent = if *paste_method == PasteMethod::ShiftInsert {
-            crate::input::send_paste_shift_insert_timed(enigo, CHORD_HOLD_MS).map(Some)
+            crate::input::send_paste_shift_insert_timed(enigo, hold_ms).map(Some)
         } else {
-            send_chord(enigo, paste_method).map(|()| None)
+            send_chord(enigo, paste_method, hold_ms).map(|()| None)
         };
         let mut timing = shared.timing.lock().unwrap();
         timing.chord = Some(chord_started.elapsed());

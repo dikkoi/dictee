@@ -1,5 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
+import { type } from "@tauri-apps/plugin-os";
 import { WordCorrectionThreshold } from "./WordCorrectionThreshold";
 import { LogLevelSelector } from "./LogLevelSelector";
 import { LiveLogViewer } from "./LiveLogViewer";
@@ -67,6 +68,15 @@ export const DebugSettings: React.FC<DebugSettingsProps> = ({
           labelKey="settings.debug.pasteDelayAfter.title"
           descriptionKey="settings.debug.pasteDelayAfter.description"
         />
+        {type() === "windows" && (
+          <PasteDelay
+            descriptionMode="tooltip"
+            grouped={true}
+            settingKey="paste_chord_hold_ms"
+            labelKey="settings.debug.pasteChordHold.title"
+            descriptionKey="settings.debug.pasteChordHold.description"
+          />
+        )}
         <ReliablePasteToggle descriptionMode="tooltip" grouped={true} />
         <HoldThreshold descriptionMode="tooltip" grouped={true} />
         <RecordingBuffer descriptionMode="tooltip" grouped={true} />

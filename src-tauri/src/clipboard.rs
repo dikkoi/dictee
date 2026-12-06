@@ -966,6 +966,7 @@ fn paste_as_configured(
                 let auto_submit = settings.auto_submit;
                 let auto_submit_key = settings.auto_submit_key;
                 let clipboard_handling = settings.clipboard_handling;
+                let hold_ms = settings.paste_chord_hold_ms;
                 let fixed_delays = (!settings.reliable_paste
                     && clipboard_handling != ClipboardHandling::ClearAfterPaste).then_some((
                     Duration::from_millis(paste_delay_ms),
@@ -980,6 +981,7 @@ fn paste_as_configured(
                         auto_submit,
                         auto_submit_key,
                         clipboard_handling,
+                        hold_ms,
                         fixed_delays,
                         _settled.filter(|_| fixed_delays.is_none()),
                     )

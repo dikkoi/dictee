@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Slider } from "../../ui/Slider";
 import { useSettings } from "../../../hooks/useSettings";
 
-type PasteDelayKey = "paste_delay_ms" | "paste_delay_after_ms";
+type PasteDelayKey = "paste_delay_ms" | "paste_delay_after_ms" | "paste_chord_hold_ms";
 
 interface PasteDelayProps {
   descriptionMode?: "tooltip" | "inline";
@@ -22,6 +22,7 @@ export const PasteDelay: React.FC<PasteDelayProps> = ({
 }) => {
   const { t } = useTranslation();
   const { settings, updateSetting, resetSetting, isUpdating } = useSettings();
+  const chordHold = settingKey === "paste_chord_hold_ms";
 
   const handleDelayChange = (value: number) => {
     updateSetting(settingKey, value);
@@ -29,13 +30,13 @@ export const PasteDelay: React.FC<PasteDelayProps> = ({
 
   return (
     <Slider
-      value={settings?.[settingKey] ?? 60}
+      value={settings?.[settingKey] ?? (chordHold ? 100 : 60)}
       onChange={handleDelayChange}
       onReset={() => resetSetting(settingKey)}
       isResetting={isUpdating(settingKey)}
-      min={10}
-      max={5000}
-      step={10}
+      min={chordHold ? 0 : 10}
+      max={chordHold ? 100 : 5000}
+      step={chordHold ? 1 : 10}
       label={t(labelKey)}
       description={t(descriptionKey)}
       descriptionMode={descriptionMode}
