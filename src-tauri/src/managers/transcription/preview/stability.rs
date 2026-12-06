@@ -19,7 +19,7 @@ impl Candidate {
         }
     }
 
-    fn matches(&self, other: &Self) -> bool {
+    pub(super) fn matches(&self, other: &Self) -> bool {
         self.end.abs_diff(other.end) <= TIMESTAMP_TOLERANCE
             && self.start.abs_diff(other.start) <= TIMESTAMP_TOLERANCE
             && self.text.to_lowercase() == other.text.to_lowercase()

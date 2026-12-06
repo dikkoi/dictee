@@ -39,6 +39,7 @@ pub(super) struct Preview<'a> {
     last_received: usize,
     anchor: usize,
     committed: String,
+    committed_words: Vec<Candidate>,
     previous: Vec<Candidate>,
     has_hole: bool,
     boundary_verified: bool,
@@ -92,6 +93,7 @@ impl<'a> Preview<'a> {
             last_received: 0,
             anchor: 0,
             committed: String::new(),
+            committed_words: Vec::new(),
             previous: Vec::new(),
             has_hole: false,
             boundary_verified: false,
@@ -222,14 +224,16 @@ impl<'a> Preview<'a> {
             return fallback("preview_no_passes");
         }
         if self.committed.is_empty() || self.anchor == 0 {
-            return fallback(if matches!(
-                self.setup.run_options.timestamps,
-                TimestampKind::Word | TimestampKind::Token
-            ) {
-                "no_confirmed_prefix"
-            } else {
-                "model_has_no_word_timestamps"
-            });
+            return fallback(
+                if matches!(
+                    self.setup.run_options.timestamps,
+                    TimestampKind::Word | TimestampKind::Token
+                ) {
+                    "no_confirmed_prefix"
+                } else {
+                    "model_has_no_word_timestamps"
+                },
+            );
         }
         if self.received > audio.len() || self.anchor > self.received {
             return fallback("preview_audio_mismatch");
@@ -292,7 +296,9 @@ impl<'a> Preview<'a> {
         let words = timed_words(&mut tail);
         let last = self.committed.split_whitespace().last().unwrap_or_default();
         let Some(boundary) =
-            tail_boundary(&words, last, self.anchor - origin, audio.len() - origin)
+            tail_boundary(&words, last, self.anchor - origin, audio.len() - origin).filter(
+                |&index| matches_committed_overlap(&self.committed_words, &words[..=index], origin),
+            )
         else {
             let outcome = fallback("tail_boundary_unverified");
             perf.preview.tail.record(audio.len() - origin, Some(&tail));
@@ -332,6 +338,9 @@ impl<'a> Preview<'a> {
         } else if origin <= self.anchor {
             self.committed.split_whitespace().last().and_then(|last| {
                 tail_boundary(&timed, last, self.anchor - origin, self.received - origin)
+                    .filter(|&index| {
+                        matches_committed_overlap(&self.committed_words, &timed[..=index], origin)
+                    })
                     .map(|index| index + 1)
             })
         } else {
@@ -364,11 +373,32 @@ impl<'a> Preview<'a> {
             safe_end,
             self.tuning.agreement,
         );
+        if continuation.is_none() && old_anchor > 0 && !words.is_empty() {
+            self.perf.blocked_preview_stitches += 1;
+        }
+        let selection = selection.filter(|range| {
+            let start = continuation.map_or(words[range.start].start, |_| old_anchor);
+            // Agreement of individual words can jump over a word that an
+            // earlier pass heard. Stop before that unresolved interval.
+            let missing = self.previous.iter().any(|prior| {
+                prior.end > start.saturating_add(TIMESTAMP_TOLERANCE)
+                    && prior.end < words[range.end - 1].end.saturating_sub(TIMESTAMP_TOLERANCE)
+                    && !words[range.clone()].iter().any(|word| word.matches(prior))
+            });
+            if missing {
+                self.perf.blocked_preview_stitches += 1;
+            }
+            !missing
+        });
         let mut recovered = false;
         if let Some(run) = &selection {
             if continuation.is_none() {
                 recovered = true;
                 self.has_hole = true;
+                self.perf
+                    .preview_gap_ranges
+                    .push((old_anchor, words[run.start].start));
+                self.committed_words.clear();
                 if !self.committed.is_empty() {
                     self.committed.push(' ');
                 }
@@ -391,7 +421,16 @@ impl<'a> Preview<'a> {
                     self.committed.push(' ');
                 }
                 self.committed.push_str(word.text.trim());
+                self.committed_words
+                    .push(Candidate::new(word.start, word.end, word.text.clone()));
             }
+            let keep_from = self
+                .anchor
+                .saturating_sub(self.tuning.overlap_ms as usize * SAMPLES_PER_MS);
+            let first = self
+                .committed_words
+                .partition_point(|word| word.end < keep_from);
+            self.committed_words.drain(..first);
         }
         let confirmed = selection.as_ref().map_or(0, |run| run.len());
         let tentative_start = selection
@@ -440,6 +479,33 @@ impl<'a> Preview<'a> {
             self.boundary_verified
         );
     }
+}
+
+fn matches_committed_overlap(
+    committed: &[Candidate],
+    current: &[transcribe_cpp::Word],
+    origin: usize,
+) -> bool {
+    let interior = origin.saturating_add(TIMESTAMP_TOLERANCE);
+    let expected = committed.iter().filter(|word| word.start >= interior);
+    let actual = current
+        .iter()
+        .filter(|word| origin + word.t0_ms as usize * SAMPLES_PER_MS >= interior);
+    let expected = expected.collect::<Vec<_>>();
+    let actual = actual.collect::<Vec<_>>();
+    if expected.is_empty() || actual.is_empty() {
+        // The left edge can clip the last word. Only accept an empty
+        // interior when neither decode has a whole word inside it.
+        return expected.is_empty() && actual.is_empty();
+    }
+    expected.len() == actual.len()
+        && expected.into_iter().zip(actual).all(|(expected, word)| {
+            expected.matches(&Candidate::new(
+                origin + word.t0_ms as usize * SAMPLES_PER_MS,
+                origin + word.t1_ms as usize * SAMPLES_PER_MS,
+                word.text.clone(),
+            ))
+        })
 }
 
 fn tail_boundary(

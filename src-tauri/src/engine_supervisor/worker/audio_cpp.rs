@@ -7,7 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::mpsc::Receiver;
-use transcribe_cpp::{Capabilities, StreamText, StreamUpdate, TimestampKind, Transcript};
+use transcribe_cpp::{Capabilities, StreamText, StreamUpdate, TimestampKind, Transcript, Word};
 use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
@@ -15,6 +15,10 @@ use windows::Win32::System::LibraryLoader::{
 
 type Handle = *mut c_void;
 type Status = i32;
+type SetRequestOption = unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> Status;
+type WordCount = unsafe extern "C" fn(Handle) -> usize;
+type ReadWord =
+    unsafe extern "C" fn(Handle, usize, *mut *const c_char, *mut i64, *mut i64, *mut f32) -> Status;
 const TEXT_NOT_AVAILABLE: Status = 7;
 
 #[repr(C)]
@@ -26,7 +30,10 @@ struct Backend {
 
 macro_rules! api {
     ($($name:ident: ($($arg:ty),*) -> $ret:ty),+ $(,)?) => {
-        struct Api { $($name: unsafe extern "C" fn($($arg),*) -> $ret),+ }
+        struct Api {
+            $($name: unsafe extern "C" fn($($arg),*) -> $ret,)+
+            word_api: Option<(SetRequestOption, WordCount, ReadWord)>,
+        }
         impl Api {
             fn load(path: &Path) -> Result<Self, String> {
                 let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -41,6 +48,11 @@ macro_rules! api {
                             GetProcAddress(library, PCSTR(concat!("audiocpp_", stringify!($name), "\0").as_ptr()))
                                 .ok_or_else(|| format!("Missing audio.cpp symbol: {}", stringify!($name)))?
                         )),+
+                        ,word_api: (|| Some((
+                            std::mem::transmute::<_, SetRequestOption>(GetProcAddress(library, PCSTR(c"audiocpp_request_set_option".as_ptr().cast()))?),
+                            std::mem::transmute::<_, WordCount>(GetProcAddress(library, PCSTR(c"audiocpp_result_word_count".as_ptr().cast()))?),
+                            std::mem::transmute::<_, ReadWord>(GetProcAddress(library, PCSTR(c"audiocpp_result_word".as_ptr().cast()))?),
+                        )))(),
                     })
                 }
             }
@@ -97,6 +109,37 @@ impl Api {
                 .to_string_lossy()
                 .into_owned(),
         ))
+    }
+
+    fn words(&self, result: Handle, text: &str, samples: usize) -> Option<Vec<Word>> {
+        let (_, count, read) = self.word_api?;
+        let mut words = Vec::new();
+        let mut previous_end = 0;
+        for index in 0..unsafe { count(result) } {
+            let (mut word, mut start, mut end) = (std::ptr::null(), 0, 0);
+            self.check(unsafe { read(result, index, &mut word, &mut start, &mut end, null_mut()) })
+                .ok()?;
+            if word.is_null()
+                || start < 0
+                || end / 16 <= start / 16
+                || end < previous_end
+                || end > samples as i64
+            {
+                return None;
+            }
+            words.push(Word {
+                text: unsafe { CStr::from_ptr(word) }.to_str().ok()?.to_owned(),
+                t0_ms: start / 16,
+                t1_ms: end / 16,
+                ..Word::default()
+            });
+            previous_end = end;
+        }
+        words
+            .iter()
+            .map(|word| word.text.as_str())
+            .eq(text.split_whitespace())
+            .then_some(words)
     }
 }
 
@@ -189,10 +232,14 @@ impl Engine {
         })
     }
 
-    fn run(&self, pcm: &[f32]) -> Result<Response, String> {
+    fn run(&self, pcm: &[f32], timestamps: TimestampKind) -> Result<Response, String> {
         unsafe {
             let request = (self.api.request_create)();
             let mut result = null_mut();
+            let requested = matches!(timestamps, TimestampKind::Word)
+                && self.api.word_api.is_some_and(|(set, _, _)| {
+                    set(request, c"return_timestamps".as_ptr(), c"true".as_ptr()) == 0
+                });
             let text = self
                 .api
                 .check((self.api.request_set_audio)(
@@ -207,14 +254,23 @@ impl Engine {
                         .check((self.api.session_run)(self.offline, request, &mut result))
                 })
                 .and_then(|()| self.api.text(result));
+            let response = text.map(|text| {
+                let text = text.unwrap_or_default();
+                let words = if requested {
+                    self.api.words(result, &text, pcm.len()).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                Response::Transcript(Transcript {
+                    raw_text: text.clone(),
+                    text,
+                    words,
+                    ..Default::default()
+                })
+            });
             (self.api.request_free)(request);
             (self.api.result_free)(result);
-            let text = text?.unwrap_or_default();
-            Ok(Response::Transcript(Transcript {
-                raw_text: text.clone(),
-                text,
-                ..Default::default()
-            }))
+            response
         }
     }
 
@@ -261,7 +317,7 @@ impl Engine {
 
     fn handle(&mut self, request: Request, pcm: &[f32]) -> Result<Response, String> {
         match request {
-            Request::Run { .. } if self.stream.is_none() => self.run(pcm),
+            Request::Run { options } if self.stream.is_none() => self.run(pcm, options.timestamps),
             Request::StreamBegin { .. } if self.stream.is_none() => {
                 self.api
                     .check(unsafe { (self.api.stream_start)(self.streaming, null_mut()) })?;
@@ -325,6 +381,11 @@ pub(super) fn serve(requests: Receiver<Incoming>, mut output: File) -> i32 {
                 let cpu = backend == transcribe_cpp::Backend::Cpu;
                 Engine::load(&path, &library, device, cpu, context_ms.unwrap_or(640)).map(
                     |loaded| {
+                        let max_timestamp_kind = if loaded.api.word_api.is_some() {
+                            TimestampKind::Word
+                        } else {
+                            TimestampKind::None
+                        };
                         engine = Some(loaded);
                         Response::Loaded(LoadedInfo {
                             arch: "gigaam".into(),
@@ -340,7 +401,7 @@ pub(super) fn serve(requests: Receiver<Incoming>, mut output: File) -> i32 {
                                 native_sample_rate: 16000,
                                 languages: vec!["ru".into(), "en".into()],
                                 translate_target_languages: Vec::new(),
-                                max_timestamp_kind: TimestampKind::None,
+                                max_timestamp_kind,
                                 supports_language_detect: false,
                                 supports_translate: false,
                                 supports_streaming: true,

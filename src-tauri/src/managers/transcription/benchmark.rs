@@ -87,6 +87,8 @@ struct BenchmarkPreview {
     skipped: u64,
     confirmed_ms: f64,
     reused_ms: f64,
+    blocked_stitches: usize,
+    gap_ranges_ms: Vec<(f64, f64)>,
 }
 
 #[tauri::command]
@@ -544,6 +546,13 @@ fn execute(
             skipped: perf.preview.skipped,
             confirmed_ms: perf.preview.confirmed_samples as f64 / 16.0,
             reused_ms: perf.preview.reused_samples as f64 / 16.0,
+            blocked_stitches: perf.preview.blocked_preview_stitches,
+            gap_ranges_ms: perf
+                .preview
+                .preview_gap_ranges
+                .iter()
+                .map(|&(start, end)| (start as f64 / 16.0, end as f64 / 16.0))
+                .collect(),
         }),
     };
     log::info!("Benchmark | model={} vad={:?} requested={:?} actual={} device={} context={:?} live={} audio={:.0}ms kept={:.0}ms load={:.1}ms vad={:.1}ms total={:.1}ms finish={:.1}ms chunks={:?} phrase_end={:?} pause_ms={:?} fallback={:?}",

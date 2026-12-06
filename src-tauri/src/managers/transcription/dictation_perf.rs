@@ -41,6 +41,8 @@ pub(super) struct PreviewPerf {
     pub first_text: Option<Duration>,
     pub confirmed_samples: usize,
     pub reused_samples: usize,
+    pub blocked_preview_stitches: usize,
+    pub preview_gap_ranges: Vec<(usize, usize)>,
     pub tail: DecodeWork,
     work: DecodeWork,
 }
