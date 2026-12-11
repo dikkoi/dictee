@@ -62,6 +62,11 @@ pub trait VoiceActivityDetector: Send + Sync {
         None
     }
 
+    /// Releases voiced frames still waiting for onset confirmation at stop.
+    fn finish_tail(&mut self) -> &[f32] {
+        &[]
+    }
+
     fn reset(&mut self) {}
 }
 

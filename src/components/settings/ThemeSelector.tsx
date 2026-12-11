@@ -18,10 +18,20 @@ export const ThemeSelector: React.FC<ThemeSelectorProps> = React.memo(
 
     const currentTheme: Theme = settings?.theme ?? "system";
 
-    const themeOptions = THEME_OPTIONS.map((value) => ({
-      value,
-      label: t(`theme.options.${value}`),
-    }));
+    const themeOptions = THEME_OPTIONS.map((value) => {
+      const variant =
+        value === "terracotta_light"
+          ? "light"
+          : value === "terracotta_dark"
+            ? "dark"
+            : null;
+      return {
+        value,
+        label: variant
+          ? `${t("theme.options.terracotta")} (${t(`theme.options.${variant}`)})`
+          : t(`theme.options.${value}`),
+      };
+    });
 
     const handleThemeChange = (value: string) => {
       const theme = value as Theme;

@@ -299,6 +299,23 @@ struct OpenMicrophone {
     failed: Arc<AtomicBool>,
 }
 
+#[derive(Default)]
+pub(crate) struct RecordingResult {
+    pub samples: Vec<f32>,
+    pub raw_samples: usize,
+    pub vad_samples: usize,
+    pub input_silent: bool,
+    pub dropped_frames: u64,
+    pub xruns: u64,
+    pub end_reason: Option<EndReason>,
+}
+
+impl RecordingResult {
+    pub fn interrupted(&self) -> bool {
+        !matches!(self.end_reason, Some(EndReason::StopCalled))
+    }
+}
+
 impl OpenMicrophone {
     fn needs_reopen(&self) -> bool {
         self.failed.load(Ordering::Acquire)
@@ -330,13 +347,7 @@ pub fn create_detector(
 ) -> Result<Box<dyn SpeechScorer>, anyhow::Error> {
     Ok(match backend {
         VadBackend::Silero => {
-            let vad_path = app_handle
-                .path()
-                .resolve(
-                    "resources/models/silero-vad-v6.2-F32.gguf",
-                    tauri::path::BaseDirectory::Resource,
-                )
-                .map_err(|e| anyhow::anyhow!("Failed to resolve VAD path: {e}"))?;
+            let vad_path = crate::storage::audio_cpp_weights(app_handle, crate::storage::SILERO_WEIGHTS)?;
             Box::new(
                 SileroVad::new(vad_path, SILERO_VAD_THRESHOLD)
                     .map_err(|e| anyhow::anyhow!("Failed to create SileroVad: {e}"))?,
@@ -347,7 +358,7 @@ pub fn create_detector(
                 .map_err(|e| anyhow::anyhow!("Failed to create EarshotVad: {e}"))?,
         ),
         #[cfg(all(windows, target_arch = "x86_64"))]
-        VadBackend::Gigaam => Box::new(crate::audio_toolkit::vad::GigaamVad::new()?),
+        VadBackend::Gigaam => Box::new(crate::audio_toolkit::vad::GigaamVad::new(app_handle)?),
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         VadBackend::Gigaam => anyhow::bail!("GigaAM VAD is available on Windows x64"),
     })
@@ -516,8 +527,6 @@ pub struct AudioRecordingManager {
     /// retry re-enumerates. The system-default case is never cached — the
     /// recorder resolves the current default itself.
     cached_device: Arc<Mutex<Option<(String, String)>>>,
-    /// The last recording was all-zero samples, not just audio without speech.
-    last_input_silent: Arc<AtomicBool>,
 }
 
 impl AudioRecordingManager {
@@ -562,7 +571,6 @@ impl AudioRecordingManager {
             recording_active: Arc::new(AtomicBool::new(false)),
             capture_generation: Arc::new(AtomicU64::new(0)),
             cached_device: Arc::new(Mutex::new(None)),
-            last_input_silent: Arc::new(AtomicBool::new(false)),
         };
 
         // Always-on?  Open immediately.
@@ -964,7 +972,7 @@ impl AudioRecordingManager {
 
     /// Stops the recording on `microphone`, returning its audio and taking
     /// back the detector it borrowed.
-    fn collect_recording(&self, microphone: &OpenMicrophone) -> (Vec<f32>, usize) {
+    fn collect_recording(&self, microphone: &OpenMicrophone) -> RecordingResult {
         match microphone.recorder.stop() {
             Ok(stopped) => {
                 match &stopped.end_reason {
@@ -977,27 +985,29 @@ impl AudioRecordingManager {
                         error!("Recording cut short; audio processing panicked: {message}");
                     }
                 }
-                if stopped.dropped_frames > 0 {
-                    warn!(
-                        "Recording completed after dropping {} microphone frames",
-                        stopped.dropped_frames
-                    );
-                }
                 let captured = stopped.sink.finish();
                 self.return_vad(captured.vad);
-                self.last_input_silent
-                    .store(captured.input_silent, Ordering::Release);
-                (captured.samples, captured.raw_samples)
+                RecordingResult {
+                    vad_samples: captured.samples.len(),
+                    samples: captured.samples,
+                    raw_samples: captured.raw_samples,
+                    input_silent: captured.input_silent,
+                    dropped_frames: stopped.dropped_frames,
+                    xruns: stopped.xruns,
+                    end_reason: Some(stopped.end_reason),
+                }
             }
             Err(e) => {
                 // The recording and its detector are lost with the sink.
                 error!("Failed to stop recording: {e}");
-                self.last_input_silent.store(false, Ordering::Release);
                 if e.kind() != ErrorKind::NotRecording {
                     microphone.failed.store(true, Ordering::Release);
                 }
                 *self.vad.lock().unwrap() = VadSlot::Unloaded;
-                (Vec::new(), 0)
+                RecordingResult {
+                    end_reason: Some(EndReason::RecorderFailed(e)),
+                    ..RecordingResult::default()
+                }
             }
         }
     }
@@ -1241,20 +1251,15 @@ impl AudioRecordingManager {
         self.cancel_generation.load(Ordering::Acquire)
     }
 
-    /// Whether the last stopped recording's device sent only digital silence.
-    pub fn last_input_silent(&self) -> bool {
-        self.last_input_silent.load(Ordering::Acquire)
-    }
-
     pub fn was_cancelled_since(&self, generation: u64) -> bool {
         self.cancel_generation.load(Ordering::Acquire) != generation
     }
 
-    pub fn stop_recording(
+    pub(crate) fn stop_recording(
         &self,
         binding_id: &str,
         cancel_generation: u64,
-    ) -> Option<(Vec<f32>, usize, usize)> {
+    ) -> Option<RecordingResult> {
         self.invalidate_recording_readiness();
         let mut state = self.state.lock().unwrap();
 
@@ -1287,12 +1292,11 @@ impl AudioRecordingManager {
                     }
                 }
 
-                let (mut samples, raw_samples) = match self.recorder.lock().unwrap().as_ref() {
+                let mut result = match self.recorder.lock().unwrap().as_ref() {
                     Some(microphone) => self.collect_recording(microphone),
                     None => {
                         error!("Recorder not available");
-                        self.last_input_silent.store(false, Ordering::Release);
-                        (Vec::new(), 0)
+                        RecordingResult::default()
                     }
                 };
 
@@ -1314,11 +1318,10 @@ impl AudioRecordingManager {
                 }
 
                 // Pad if very short
-                let vad_samples = samples.len();
-                if vad_samples > 0 && vad_samples < WHISPER_SAMPLE_RATE {
-                    samples.resize(WHISPER_SAMPLE_RATE * 5 / 4, 0.0);
+                if result.vad_samples > 0 && result.vad_samples < WHISPER_SAMPLE_RATE {
+                    result.samples.resize(WHISPER_SAMPLE_RATE * 5 / 4, 0.0);
                 }
-                Some((samples, raw_samples, vad_samples))
+                Some(result)
             }
             _ => None,
         }

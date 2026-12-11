@@ -2,6 +2,7 @@ use super::model_capabilities::{
     CapabilityProbe, CapabilityProber, Compatibility, GgufHeaderProber,
 };
 use crate::settings::{get_settings, write_settings};
+use crate::storage::{self, StorageKind, AUDIO_CPP_WEIGHTS, GIGAAM_VAD_WEIGHTS, HF_CACHE_DIR, SILERO_WEIGHTS};
 use anyhow::Result;
 use hf_hub::api::tokio::{ApiBuilder, CancellationToken, Progress};
 use hf_hub::{Cache, Repo, RepoType};
@@ -65,11 +66,6 @@ pub struct ModelInfo {
 
 const CHINESE_LANGUAGE_CODE: &str = "zh";
 pub const AUDIO_CPP_MODEL: &str = "audio-cpp-gigaam-v4";
-const AUDIO_CPP_WEIGHTS: &str = "gigaam-v4-rnnt-q8_0.gguf";
-
-pub fn audio_cpp_dir() -> std::io::Result<PathBuf> {
-    std::env::current_exe().map(|exe| exe.with_file_name("audio-cpp"))
-}
 
 fn recognition_language(language: &str) -> &str {
     match language {
@@ -319,9 +315,8 @@ pub struct DownloadProgress {
 }
 
 /// Return the active HF cache followed by the pre-v0.9.6 cache for portable
-/// upgrades. Downloads still use `Cache::from_env()` and therefore only write
-/// to the active portable cache.
-fn hf_caches() -> Vec<Cache> {
+/// upgrades. The model manager adds its own active cache before these shared lookups.
+pub(crate) fn hf_caches() -> Vec<Cache> {
     let current = Cache::from_env();
     let mut caches = vec![current.clone()];
 
@@ -335,10 +330,6 @@ fn hf_caches() -> Vec<Cache> {
     }
 
     caches
-}
-
-fn hf_cached_path(repo_id: &str, revision: &str, filename: &str) -> Option<PathBuf> {
-    hf_cached_path_in(&hf_caches(), repo_id, revision, filename)
 }
 
 /// Reuse an existing file regardless of which revision originally downloaded it.
@@ -885,15 +876,13 @@ pub struct ModelManager {
 
 impl ModelManager {
     pub fn new(app_handle: &AppHandle) -> Result<Self> {
-        let models_dir = app_handle
-            .path()
-            .data_dir()
-            .map_err(|e| anyhow::anyhow!("Failed to get system data dir: {}", e))?
-            .join("com.pais.handy")
-            .join("models");
+        let models_dir = storage::active_path(app_handle, StorageKind::Models)?;
+        if let Err(error) = fs::create_dir_all(&models_dir) {
+            warn!("Models folder {} is unavailable: {error}", models_dir.display());
+        }
 
-        if !models_dir.exists() {
-            fs::create_dir_all(&models_dir)?;
+        if models_dir.is_dir() {
+            storage::copy_bundled_weights(app_handle, &models_dir)?;
         }
 
         let mut available_models = HashMap::new();
@@ -1077,9 +1066,6 @@ impl ModelManager {
             warn!("Failed to discover custom models: {}", e);
         }
 
-        // Auto-discover transcribe-cpp GGUF models already in the shared HF cache.
-        Self::discover_hf_cache_models(&mut available_models);
-
         let manager = Self {
             app_handle: app_handle.clone(),
             models_dir,
@@ -1089,8 +1075,10 @@ impl ModelManager {
             detector_download: tokio::sync::Mutex::new(()),
         };
 
-        // Migrate any bundled models to user directory
-        manager.migrate_bundled_models()?;
+        manager.discover_hf_cache_models(&mut manager.available_models.lock().unwrap());
+        if manager.models_dir.is_dir() {
+            manager.migrate_bundled_models()?;
+        }
 
         // Check which models are already downloaded
         manager.update_download_status()?;
@@ -1181,7 +1169,7 @@ impl ModelManager {
         if let Err(e) = Self::discover_custom_transcribe_models(&self.models_dir, &mut snapshot) {
             warn!("Rescan: failed to discover custom models: {}", e);
         }
-        Self::discover_hf_cache_models(&mut snapshot);
+        self.discover_hf_cache_models(&mut snapshot);
 
         // Merge only the genuinely-new ids back into the live registry. `or_insert`
         // leaves every existing entry exactly as it was.
@@ -1214,7 +1202,8 @@ impl ModelManager {
                 filename: AUDIO_CPP_WEIGHTS.into(),
                 source: ModelSource::Local,
                 size_mb: 271,
-                is_downloaded: audio_cpp_dir().is_ok_and(|dir| dir.join(AUDIO_CPP_WEIGHTS).is_file()),
+                is_downloaded: storage::audio_cpp_weights(&self.app_handle, AUDIO_CPP_WEIGHTS)
+                    .is_ok_and(|path| path.is_file()),
                 is_downloading: false,
                 partial_size: 0,
                 accuracy_score: 0.0,
@@ -1355,7 +1344,7 @@ impl ModelManager {
                 // there, and it makes manual drop-ins of catalog files work.
                 let local_path = self.models_dir.join(&model.filename);
                 let partial_path = self.models_dir.join(format!("{}.partial", &model.filename));
-                model.is_downloaded = hf_cached_path(repo_id, revision, &model.filename).is_some()
+                model.is_downloaded = self.cached_path(repo_id, revision, &model.filename).is_some()
                     || local_path.exists();
                 model.is_downloading = false;
                 model.partial_size = partial_path.metadata().map(|m| m.len()).unwrap_or(0);
@@ -1434,11 +1423,12 @@ impl ModelManager {
     /// untouched. Returns whether anything was removed, or the error that kept
     /// the model's file on disk.
     fn delete_hf_cache_file(
+        &self,
         repo_id: &str,
         revision: &str,
         filename: &str,
     ) -> std::io::Result<bool> {
-        Self::delete_hf_cache_file_in(&hf_caches(), repo_id, revision, filename)
+        Self::delete_hf_cache_file_in(&self.caches(), repo_id, revision, filename)
     }
 
     /// Remove every cached copy of this filename and its unshared blobs.
@@ -1563,6 +1553,12 @@ impl ModelManager {
                 }
             };
 
+            if [AUDIO_CPP_WEIGHTS, GIGAAM_VAD_WEIGHTS, SILERO_WEIGHTS]
+                .iter()
+                .any(|name| entry.file_name() == *name)
+            {
+                continue;
+            }
             let path = entry.path();
 
             // Skip directories; the .bin / .gguf extension filter is below.
@@ -1703,8 +1699,20 @@ impl ModelManager {
     /// tool) appear in "Your Models" without re-downloading. Only architectures
     /// transcribe-cpp recognises are surfaced; arbitrary (e.g. LLM) GGUFs that
     /// share the cache are ignored.
-    fn discover_hf_cache_models(available_models: &mut HashMap<String, ModelInfo>) {
-        for cache in hf_caches() {
+    fn caches(&self) -> Vec<Cache> {
+        let mut caches = hf_caches();
+        let owned_cache = self.models_dir.join(HF_CACHE_DIR);
+        caches.retain(|cache| cache.path() != &owned_cache);
+        caches.insert(0, Cache::new(owned_cache));
+        caches
+    }
+
+    fn cached_path(&self, repo_id: &str, revision: &str, filename: &str) -> Option<PathBuf> {
+        hf_cached_path_in(&self.caches(), repo_id, revision, filename)
+    }
+
+    fn discover_hf_cache_models(&self, available_models: &mut HashMap<String, ModelInfo>) {
+        for cache in self.caches() {
             Self::discover_hf_cache_models_in(cache.path(), available_models);
         }
     }
@@ -1855,7 +1863,7 @@ impl ModelManager {
 
         // Already in the shared cache (possibly from another tool), or dropped
         // into the models dir (mirror fallback / manual install)?
-        let model_present = hf_cached_path(&repo_id, &revision, &filename).is_some()
+        let model_present = self.cached_path(&repo_id, &revision, &filename).is_some()
             || self.models_dir.join(&filename).exists();
         let detector = self.missing_detector_for(model_info);
         if model_present && detector.is_none() {
@@ -2061,6 +2069,7 @@ impl ModelManager {
             // Fresh client per attempt so a wedged connection from the previous
             // try can't poison the retry.
             let api = ApiBuilder::from_env()
+                .with_cache_dir(self.models_dir.join(HF_CACHE_DIR))
                 // Ignore cached and environment-provided credentials. A stale token
                 // can make otherwise-public downloads fail authentication.
                 .with_token(None)
@@ -2420,7 +2429,7 @@ impl ModelManager {
             // Windows, permissions) fails the delete so the UI says so; copies
             // removed before it stay removed, and the entry keeps reading as
             // downloaded while any copy remains.
-            let mut deleted = Self::delete_hf_cache_file(repo_id, revision, &model_info.filename)?;
+            let mut deleted = self.delete_hf_cache_file(repo_id, revision, &model_info.filename)?;
             // Also remove a models-dir copy (mirror fallback / manual drop-in)
             // and any resumable partial next to it.
             for path in [
@@ -2539,7 +2548,7 @@ impl ModelManager {
 
     pub fn get_model_path(&self, model_id: &str) -> Result<PathBuf> {
         if model_id == AUDIO_CPP_MODEL {
-            let path = audio_cpp_dir()?.join(AUDIO_CPP_WEIGHTS);
+            let path = storage::audio_cpp_weights(&self.app_handle, AUDIO_CPP_WEIGHTS)?;
             anyhow::ensure!(path.is_file(), "Missing audio.cpp model: {}", path.display());
             return Ok(path);
         }
@@ -2560,7 +2569,7 @@ impl ModelManager {
         }
 
         if let ModelSource::HuggingFace { repo_id, revision } = &model_info.source {
-            if let Some(path) = hf_cached_path(repo_id, revision, &model_info.filename) {
+            if let Some(path) = self.cached_path(repo_id, revision, &model_info.filename) {
                 return Ok(path);
             }
             // Mirror-fallback download or manual drop-in in the models dir.
@@ -2606,7 +2615,7 @@ impl ModelManager {
     /// HF cache, or in the models dir (mirror fallback / manual drop-in).
     pub fn language_detector_path(&self) -> Option<PathBuf> {
         let detector = crate::catalog::LANGUAGE_DETECTOR.as_ref()?;
-        hf_cached_path(&detector.repo_id, &detector.revision, &detector.filename).or_else(|| {
+        self.cached_path(&detector.repo_id, &detector.revision, &detector.filename).or_else(|| {
             let local = self.models_dir.join(&detector.filename);
             local.is_file().then_some(local)
         })

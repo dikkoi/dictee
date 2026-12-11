@@ -56,13 +56,13 @@ unsafe impl Send for GigaamVad {}
 unsafe impl Sync for GigaamVad {}
 
 impl GigaamVad {
-    pub fn new() -> Result<Self> {
-        let dir = crate::managers::model::audio_cpp_dir()?;
+    pub fn new(app: &tauri::AppHandle) -> Result<Self> {
+        let dir = crate::storage::audio_cpp_dir()?;
         let wide = |path: &std::path::Path| -> Vec<u16> {
             path.as_os_str().encode_wide().chain([0]).collect()
         };
         let dll = wide(&dir.join("gigaam_vad.dll"));
-        let model = wide(&dir.join("gigaam-v4-vad.gguf"));
+        let model = wide(&crate::storage::audio_cpp_weights(app, crate::storage::GIGAAM_VAD_WEIGHTS)?);
         // Both UTF-16 paths are absolute and nul-terminated.
         let library = Library(
             unsafe {

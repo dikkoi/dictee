@@ -125,6 +125,11 @@
 
   /* Tokens that do not change between light and dark */
   --color-background-ui: #da5893;
+  --color-sidebar-active: color-mix(
+    in srgb,
+    var(--color-logo-primary) 80%,
+    transparent
+  );
   --color-mid-gray: #808080;
 
   /* Active palette — defaults to light, follows the OS via the media query
@@ -221,7 +226,8 @@
   --color-error-wash: var(--light-color-error-wash);
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+:root[data-theme="terracotta_dark"] {
   --color-text: var(--dark-color-text);
   --color-background: var(--dark-color-background);
   --color-logo-primary: var(--dark-color-logo-primary);
@@ -241,4 +247,51 @@
   --color-moss-wash: var(--dark-color-moss-wash);
   --color-warning-wash: var(--dark-color-warning-wash);
   --color-error-wash: var(--dark-color-error-wash);
+}
+
+:root[data-theme="terracotta_light"] {
+  --terracotta: #b65f49;
+  --cream: #fff4e6;
+  --chocolate: #5b3a2e;
+  --taupe: #c7b2a4;
+  --sage: #a7b3a7;
+
+  --color-text: var(--chocolate);
+  --color-background: var(--cream);
+  --color-logo-primary: var(--terracotta);
+  --color-background-ui: #984935;
+  --color-sidebar-active: color-mix(in srgb, var(--terracotta) 28%, var(--cream));
+  --color-mid-gray: #80685d;
+  --color-line: color-mix(in srgb, var(--taupe) 68%, transparent);
+  --color-wash: color-mix(in srgb, var(--taupe) 17%, transparent);
+  --color-plum: var(--chocolate);
+  --color-warning: #965412;
+  --color-error: #a33128;
+  --color-moss: #4c654e;
+  --color-moss-wash: color-mix(in srgb, var(--sage) 30%, var(--cream));
+  --color-warning-wash: color-mix(in srgb, var(--color-warning) 12%, var(--cream));
+  --color-error-wash: color-mix(in srgb, var(--color-error) 12%, var(--cream));
+  --color-demo-window: var(--cream);
+  --color-demo-lid: var(--chocolate);
+  --color-demo-alu-hi: var(--taupe);
+  --color-demo-alu-lo: var(--color-mid-gray);
+  --demo-wallpaper: linear-gradient(140deg, var(--sage), var(--cream), var(--taupe));
+  --demo-pill-shadow: var(--light-demo-pill-shadow);
+  --color-wordmark: var(--chocolate);
+  --color-wordmark-stroke: var(--chocolate);
+}
+
+:root[data-theme="terracotta_dark"] {
+  --color-logo-primary: #d7876e;
+  --color-background-ui: #984935;
+  --color-sidebar-active: color-mix(
+    in srgb,
+    var(--color-logo-primary) 40%,
+    var(--color-background)
+  );
+  --demo-wallpaper: linear-gradient(
+    140deg,
+    var(--color-background),
+    var(--color-sidebar-active)
+  );
 }

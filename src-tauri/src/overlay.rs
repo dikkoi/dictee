@@ -455,8 +455,8 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     .focused(false)
     .visible(false);
 
-    if let Some(data_dir) = crate::portable::data_dir() {
-        builder = builder.data_directory(data_dir.join("webview"));
+    if let Ok(Some(path)) = crate::storage::webview_path(app_handle) {
+        builder = builder.data_directory(path);
     }
 
     #[allow(unused_variables)]

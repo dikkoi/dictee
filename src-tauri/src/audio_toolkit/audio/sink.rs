@@ -201,9 +201,8 @@ impl CaptureSink {
         self.vad
     }
 
-    /// Hands back the recording and the detector. Logs what VAD still held
-    /// back when the recording stopped.
-    pub fn finish(self) -> CapturedAudio {
+    /// Finishes the VAD tail and hands back the recording and the detector.
+    pub fn finish(mut self) -> CapturedAudio {
         // Diagnostic for audio still withheld when capture stopped; it is not
         // conclusive in either direction.
         if self.policy != VadPolicy::Disabled {
@@ -218,6 +217,14 @@ impl CaptureSink {
                     report.onset_counter,
                     report.hangover_counter
                 );
+            }
+            // The recorder pads only its final partial block for the detector.
+            let frame_samples = self.vad.frame_samples();
+            let padding = (frame_samples - self.raw_samples % frame_samples) % frame_samples;
+            let tail = self.vad.detector.finish_tail();
+            let real_tail = &tail[..tail.len().saturating_sub(padding)];
+            if !real_tail.is_empty() {
+                Self::emit(&mut self.samples, &self.on_audio, real_tail);
             }
         }
         CapturedAudio {

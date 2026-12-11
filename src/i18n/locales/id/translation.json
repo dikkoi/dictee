@@ -943,6 +943,7 @@
     "microphoneSilentTitle": "Mikrofon Senyap",
     "microphoneSilent": "Mikrofon Anda hanya mengirim keheningan. Pastikan mikrofon tidak dibisukan, atau pilih mikrofon lain di Pengaturan.",
     "recordingFailedTitle": "Gagal Memulai Perekaman",
+    "recordingInterruptedTitle": "Perekaman Terputus",
     "modelLoadFailed": "Handy tidak dapat memuat model ini. Coba lagi atau pilih model lain.",
     "modelLoadFailedTitle": "Gagal Memuat Model",
     "noModelSelected": "Unduh atau pilih model di Pengaturan > Model.",
@@ -976,7 +977,8 @@
     "options": {
       "system": "Sistem",
       "light": "Terang",
-      "dark": "Gelap"
+      "dark": "Gelap",
+      "terracotta": "Terakota"
     }
   },
   "overlay": {

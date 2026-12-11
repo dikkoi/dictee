@@ -943,6 +943,7 @@
     "microphoneSilentTitle": "Mikrofon milczy",
     "microphoneSilent": "Mikrofon przesyła tylko ciszę. Sprawdź, czy nie jest wyciszony, lub wybierz inny mikrofon w Ustawieniach.",
     "recordingFailedTitle": "Nie udało się rozpocząć nagrywania",
+    "recordingInterruptedTitle": "Nagrywanie przerwane",
     "modelLoadFailed": "Handy nie mógł załadować tego modelu. Spróbuj ponownie lub wybierz inny.",
     "modelLoadFailedTitle": "Nie udało się załadować modelu",
     "noModelSelected": "Pobierz lub wybierz model w Ustawienia > Modele.",
@@ -976,7 +977,8 @@
     "options": {
       "system": "System",
       "light": "Jasny",
-      "dark": "Ciemny"
+      "dark": "Ciemny",
+      "terracotta": "Terakota"
     }
   },
   "overlay": {

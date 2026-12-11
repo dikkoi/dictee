@@ -2,7 +2,7 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import { Cog, FlaskConical, History, Info, Sparkles, Cpu } from "lucide-react";
 import { productName } from "../../src-tauri/tauri.conf.json";
-import HandyHand from "./icons/HandyHand";
+import DicteeIcon from "./icons/DicteeIcon";
 import { useSettings } from "../hooks/useSettings";
 import { BenchmarkLab } from "./settings/BenchmarkLab";
 import {
@@ -35,7 +35,7 @@ interface SectionConfig {
 export const SECTIONS_CONFIG = {
   general: {
     labelKey: "sidebar.general",
-    icon: HandyHand,
+    icon: DicteeIcon,
     component: GeneralSettings,
     enabled: () => true,
   },
@@ -112,7 +112,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               key={section.id}
               className={`flex gap-2 items-center p-2 w-full rounded-lg cursor-pointer transition-colors ${
                 isActive
-                  ? "bg-logo-primary/80"
+                  ? "bg-[var(--color-sidebar-active)]"
                   : "hover:bg-line hover:opacity-100 opacity-85"
               }`}
               onClick={() => onSectionChange(section.id)}

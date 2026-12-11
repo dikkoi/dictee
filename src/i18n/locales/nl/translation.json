@@ -943,6 +943,7 @@
     "microphoneSilentTitle": "Microfoon is stil",
     "microphoneSilent": "Je microfoon stuurde alleen stilte. Controleer of hij niet gedempt is, of kies een andere microfoon via Instellingen.",
     "recordingFailedTitle": "Opname starten mislukt",
+    "recordingInterruptedTitle": "Opname onderbroken",
     "modelLoadFailed": "Handy kon dit model niet laden. Probeer het opnieuw of kies een ander model.",
     "modelLoadFailedTitle": "Model laden mislukt",
     "noModelSelected": "Download of kies een model via Instellingen > Modellen.",
@@ -976,7 +977,8 @@
     "options": {
       "system": "Systeem",
       "light": "Licht",
-      "dark": "Donker"
+      "dark": "Donker",
+      "terracotta": "Terracotta"
     }
   },
   "overlay": {

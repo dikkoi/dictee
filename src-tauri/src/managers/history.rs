@@ -99,15 +99,13 @@ fn split_language(language: Option<LanguageDecision>) -> (Option<String>, Option
 
 impl HistoryManager {
     pub fn new(app_handle: &AppHandle) -> Result<Self> {
-        // Create recordings directory in app data dir
-        let app_data_dir = crate::portable::app_data_dir(app_handle)?;
-        let recordings_dir = app_data_dir.join("recordings");
-        let db_path = app_data_dir.join("history.db");
+        let history_dir = crate::storage::active_path(app_handle, crate::storage::StorageKind::History)?;
+        let recordings_dir = history_dir.join(crate::storage::RECORDINGS);
+        let db_path = history_dir.join(crate::storage::HISTORY_DB);
+        let custom = crate::storage::history_is_custom(app_handle)? || crate::config_recovery::recovery(app_handle).is_some();
 
-        // Ensure recordings directory exists
-        if !recordings_dir.exists() {
+        if !custom {
             fs::create_dir_all(&recordings_dir)?;
-            debug!("Created recordings directory: {:?}", recordings_dir);
         }
 
         let manager = Self {
@@ -117,19 +115,23 @@ impl HistoryManager {
         };
 
         // Initialize database and run migrations synchronously
-        manager.init_database()?;
+        if manager.db_path.is_file() || !custom {
+            Self::initialize_database(&manager.db_path)?;
+        } else {
+            warn!("Selected history is unavailable: {}", manager.db_path.display());
+        }
 
         Ok(manager)
     }
 
-    fn init_database(&self) -> Result<()> {
-        info!("Initializing database at {:?}", self.db_path);
+    pub(crate) fn initialize_database(path: &std::path::Path) -> Result<()> {
+        info!("Initializing database at {:?}", path);
 
-        let mut conn = Connection::open(&self.db_path)?;
+        let mut conn = Connection::open(path)?;
 
         // Handle migration from tauri-plugin-sql to rusqlite_migration
         // tauri-plugin-sql used _sqlx_migrations table, rusqlite_migration uses user_version pragma
-        self.migrate_from_tauri_plugin_sql(&conn)?;
+        Self::migrate_from_tauri_plugin_sql(&conn)?;
 
         // Validate migrations in debug builds
         #[cfg(debug_assertions)]
@@ -198,7 +200,7 @@ impl HistoryManager {
     /// tauri-plugin-sql used a _sqlx_migrations table, while rusqlite_migration uses
     /// SQLite's user_version pragma. This function checks if the old system was in use
     /// and sets the user_version accordingly so migrations don't re-run.
-    fn migrate_from_tauri_plugin_sql(&self, conn: &Connection) -> Result<()> {
+    fn migrate_from_tauri_plugin_sql(conn: &Connection) -> Result<()> {
         // Check if the old _sqlx_migrations table exists
         let has_sqlx_migrations: bool = conn
             .query_row(
@@ -252,7 +254,8 @@ impl HistoryManager {
     }
 
     fn get_connection(&self) -> Result<Connection> {
-        Ok(Connection::open(&self.db_path)?)
+        let flags = rusqlite::OpenFlags::default() - rusqlite::OpenFlags::SQLITE_OPEN_CREATE;
+        Ok(Connection::open_with_flags(&self.db_path, flags)?)
     }
 
     fn map_history_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
@@ -433,6 +436,9 @@ impl HistoryManager {
     }
 
     pub fn cleanup_old_entries(&self) -> Result<()> {
+        if !crate::config_recovery::retention_allowed(&self.app_handle) {
+            return Ok(());
+        }
         let retention_period = crate::settings::get_recording_retention_period(&self.app_handle);
 
         match retention_period {

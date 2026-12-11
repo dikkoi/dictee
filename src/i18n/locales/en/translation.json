@@ -1,4 +1,17 @@
 {
+    "configRecovery": {
+      "backup": "Using backup settings",
+      "blocked": "Settings could not be loaded",
+      "factory": "Using factory settings for this session",
+      "history": "History folder: {{path}}",
+      "protected": "Automatic history cleanup is paused.",
+      "open": "Open settings file",
+      "logs": "Open logs",
+      "restart": "Restart",
+      "factoryAction": "Use factory settings once",
+      "chooseHistory": "Select an existing history folder",
+      "failed": "Recovery action failed"
+    },
   "tray": {
     "settings": "Settings...",
     "checkUpdates": "Check for Updates...",
@@ -324,6 +337,42 @@
     "lockedWhileTranscribing": "You can switch models once History finishes transcribing."
   },
   "settings": {
+    "storage": {
+      "title": "Storage",
+      "models": "Model folder",
+      "modelsDescription": "Downloaded models and GigaAM weights. The shared Hugging Face cache remains available.",
+      "choose": "Choose folder",
+      "reset": "Default folder",
+      "cancel": "Cancel change",
+      "pending": "After restarting Dictée: {{path}}. Original files will be kept.",
+      "failed": "Could not change the storage folder.",
+      "history": "History and recordings",
+      "historyDescription": "The history database and audio recordings are stored together.",
+      "open": "Open folder",
+      "confirmHistory": "Open the existing history at {{path}}? Dictée will switch to it after restarting.",
+      "openFailed": "Could not open the folder.",
+      "use": "Use folder",
+      "transfer": "Transfer contents",
+      "existingAtTarget": "The destination already contains a history. Open that history or choose a different folder.",
+      "firstRun": "Choose where Dictée stores its data",
+      "defaults": "Use default paths",
+      "customize": "I’ll choose my own",
+      "continue": "Continue",
+      "locations": {
+        "application": "Application",
+        "resources": "Application resources",
+        "engineFiles": "audio.cpp files",
+        "dataRoot": "Application data",
+        "configuration": "Settings file",
+        "database": "History database",
+        "recordings": "Audio recordings",
+        "cache": "Application cache",
+        "logs": "Logs",
+        "modelDownloads": "Dictée model download cache",
+        "sharedModels": "Shared Hugging Face cache",
+        "exports": "Default export folder"
+      }
+    },
     "modelSettings": {
       "title": "{{model}} Settings"
     },
@@ -974,6 +1023,7 @@
     "microphoneSilentTitle": "Microphone Is Silent",
     "microphoneSilent": "Your microphone sent only silence. Check that it isn't muted, or choose a different microphone in Settings.",
     "recordingFailedTitle": "Failed to Start Recording",
+    "recordingInterruptedTitle": "Recording Interrupted",
     "modelLoadFailed": "Handy couldn't load this model. Try again or choose a different one.",
     "modelLoadFailedTitle": "Failed to Load Model",
     "noModelSelected": "Download or select a model in Settings > Models.",
@@ -1003,11 +1053,12 @@
   },
   "theme": {
     "title": "Application Theme",
-    "description": "Choose whether Handy follows your system theme or stays light or dark",
+    "description": "Choose a color theme for Dictée and the recording overlay",
     "options": {
       "system": "System",
       "light": "Light",
-      "dark": "Dark"
+      "dark": "Dark",
+      "terracotta": "Terracotta"
     }
   },
   "overlay": {

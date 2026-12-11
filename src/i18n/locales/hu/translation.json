@@ -943,6 +943,7 @@
     "microphoneSilentTitle": "A mikrofon néma",
     "microphoneSilent": "A mikrofonod csak csendet küldött. Ellenőrizd, hogy nincs-e némítva, vagy válassz másik mikrofont a Beállításokban.",
     "recordingFailedTitle": "A felvétel indítása sikertelen",
+    "recordingInterruptedTitle": "A felvétel megszakadt",
     "modelLoadFailed": "A Handy nem tudta betölteni ezt a modellt. Próbáld újra, vagy válassz másikat.",
     "modelLoadFailedTitle": "A modell betöltése sikertelen",
     "noModelSelected": "Tölts le vagy válassz modellt a Beállítások > Modellek részben.",
@@ -976,7 +977,8 @@
     "options": {
       "system": "Rendszer",
       "light": "Világos",
-      "dark": "Sötét"
+      "dark": "Sötét",
+      "terracotta": "Terrakotta"
     }
   },
   "overlay": {

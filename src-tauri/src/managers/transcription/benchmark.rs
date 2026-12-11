@@ -20,7 +20,8 @@ use crate::audio_toolkit::{decode_audio_file, CaptureSink, VadPolicy};
 use crate::engine_supervisor::{DeviceSelector, EngineSupervisor, LoadSpec};
 use crate::managers::audio::{create_capture_vad, create_detector};
 use crate::managers::history::HistoryManager;
-use crate::managers::model::{audio_cpp_dir, AUDIO_CPP_MODEL};
+use crate::managers::model::AUDIO_CPP_MODEL;
+use crate::storage::audio_cpp_dir;
 use crate::settings::{
     get_settings, PreviewFinalization, RecognitionMode, RecognitionOutput, VadBackend,
 };
@@ -156,9 +157,11 @@ pub async fn benchmark_catalog(app: AppHandle) -> Result<BenchmarkCatalog, Strin
 #[specta::specta]
 pub async fn benchmark_export(app: AppHandle, json: String) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(destination) = app
-            .dialog()
-            .file()
+        let mut dialog = app.dialog().file();
+        if let Some(path) = crate::storage::documents_path(&app).filter(|path| path.is_dir()) {
+            dialog = dialog.set_directory(path);
+        }
+        let Some(destination) = dialog
             .set_file_name("dictee-benchmark.json")
             .add_filter("JSON", &["json"])
             .blocking_save_file()
@@ -648,7 +651,7 @@ fn batch(
 fn segment(tm: &TranscriptionManager, pcm: &[f32], backend: VadBackend) -> Result<Vec<Vec<f32>>> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     if backend == VadBackend::Gigaam {
-        return Ok(crate::audio_toolkit::vad::GigaamVad::new()?
+        return Ok(crate::audio_toolkit::vad::GigaamVad::new(&tm.app_handle)?
             .file_segments(pcm)?
             .into_iter()
             .map(|span| pcm[span].to_vec())

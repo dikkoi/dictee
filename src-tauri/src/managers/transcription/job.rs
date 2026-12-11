@@ -79,7 +79,7 @@ impl TranscriptionManager {
             let (chunks, last) = if gigaam_file {
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 {
-                    let spans = crate::audio_toolkit::vad::GigaamVad::new()?.file_segments(&audio)?;
+                    let spans = crate::audio_toolkit::vad::GigaamVad::new(&self.app_handle)?.file_segments(&audio)?;
                     (spans.into_iter().map(|span| audio[span].to_vec()).collect(), true)
                 }
                 #[cfg(not(all(windows, target_arch = "x86_64")))]

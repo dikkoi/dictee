@@ -619,7 +619,7 @@ impl TranscriptionManager {
         // to a device handle, and rejects an index that isn't a
         // loadable device (a host without GPU access lists none).
         let (backend, device) = if model_id == super::model::AUDIO_CPP_MODEL {
-            let dir = super::model::audio_cpp_dir()
+            let dir = crate::storage::audio_cpp_dir()
                 .inspect_err(|e| emit_loading_failed(&e.to_string()))?;
             let device = std::fs::read_to_string(dir.join("vulkan-device.txt"))
                 .map_err(anyhow::Error::from)

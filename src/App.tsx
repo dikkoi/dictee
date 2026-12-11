@@ -15,6 +15,7 @@ import {
 import "./App.css";
 import SecureInputWarning from "./components/SecureInputWarning";
 import Footer from "./components/footer";
+import { StorageSetup } from "./components/onboarding/StorageSetup";
 import { OnboardingFlow } from "./components/onboarding/OnboardingFlow";
 import ModelMigration from "./components/onboarding/ModelMigration";
 import {
@@ -32,13 +33,15 @@ import { Sidebar, SidebarSection, SECTIONS_CONFIG } from "./components/Sidebar";
 import { WhatsNewGate } from "./components/whats-new";
 import { useSettings } from "./hooks/useSettings";
 import { useSettingsStore } from "./stores/settingsStore";
-import { commands } from "@/bindings";
+import { commands, type ConfigRecovery } from "@/bindings";
+import { ConfigRecoveryNotice } from "./components/settings/ConfigRecoveryNotice";
 import { deleteRetiredModel } from "@/lib/models/retired";
 import { NoticePanel } from "@/components/notices/NoticePanel";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 
 // flow is first-run onboarding; the rest are single screens for returning users.
 type OnboardingStep =
+  | "storage"
   | "flow"
   | "permissions"
   | "migration"
@@ -74,6 +77,7 @@ const renderSettingsContent = (
 
 function App() {
   const { t, i18n } = useTranslation();
+  const [recovery, setRecovery] = useState<ConfigRecovery | null>(null);
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep | null>(
     null,
   );
@@ -177,6 +181,15 @@ function App() {
 
   const checkOnboardingStatus = async () => {
     try {
+      const recovery = await commands.configRecoveryStatus();
+      setRecovery(recovery);
+      if (recovery?.mode === "blocked") return;
+      const storage = await commands.needsStorageSetup();
+      if (storage.status === "error") throw new Error(storage.error);
+      if (storage.data) {
+        setOnboardingStep("storage");
+        return;
+      }
       const settingsResult = await commands.getAppSettings();
       const hasCompletedOnboarding =
         settingsResult.status === "ok" &&
@@ -265,6 +278,10 @@ function App() {
     setOnboardingStep("done");
   };
 
+  if (recovery?.mode === "blocked") {
+    return <main className="mx-auto max-w-3xl p-8"><ConfigRecoveryNotice status={recovery} /><NoticePanel /></main>;
+  }
+
   // Still checking onboarding status
   if (onboardingStep === null) {
     return null;
@@ -292,6 +309,8 @@ function App() {
         </button>
       </>
     );
+  } else if (onboardingStep === "storage") {
+    content = <StorageSetup />;
   } else if (onboardingStep === "flow") {
     content = <OnboardingFlow onComplete={() => setOnboardingStep("done")} />;
   } else if (onboardingStep === "permissions") {

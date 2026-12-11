@@ -24,7 +24,7 @@ fn resolve_sound_path(
     let base_dir = get_sound_base_dir(settings);
     match base_dir {
         tauri::path::BaseDirectory::AppData => {
-            crate::portable::resolve_app_data(app, &sound_file).ok()
+            crate::storage::data_root(app).ok().map(|root| root.join(&sound_file))
         }
         _ => app.path().resolve(&sound_file, base_dir).ok(),
     }

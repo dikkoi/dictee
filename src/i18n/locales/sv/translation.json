@@ -943,6 +943,7 @@
     "microphoneSilentTitle": "Mikrofonen är tyst",
     "microphoneSilent": "Mikrofonen skickade bara tystnad. Kontrollera att den inte är avstängd, eller välj en annan mikrofon under Inställningar.",
     "recordingFailedTitle": "Inspelningen kunde inte starta",
+    "recordingInterruptedTitle": "Inspelningen avbröts",
     "modelLoadFailed": "Handy kunde inte läsa in den här modellen. Försök igen eller välj en annan.",
     "modelLoadFailedTitle": "Misslyckades med att ladda modell",
     "noModelSelected": "Ladda ned eller välj en modell under Inställningar > Modeller.",
@@ -976,7 +977,8 @@
     "options": {
       "system": "System",
       "light": "Ljust",
-      "dark": "Mörkt"
+      "dark": "Mörkt",
+      "terracotta": "Terrakotta"
     }
   },
   "overlay": {

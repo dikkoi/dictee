@@ -943,6 +943,7 @@
     "microphoneSilentTitle": "Mikrofon je tichý",
     "microphoneSilent": "Mikrofon posílá jen ticho. Zkontrolujte, že není ztlumený, nebo vyberte jiný mikrofon v Nastavení.",
     "recordingFailedTitle": "Nepodařilo se spustit nahrávání",
+    "recordingInterruptedTitle": "Nahrávání přerušeno",
     "modelLoadFailed": "Handy nemohl načíst tento model. Zkuste to znovu nebo vyberte jiný.",
     "modelLoadFailedTitle": "Nepodařilo se načíst model",
     "noModelSelected": "Stáhněte nebo vyberte model v Nastavení > Modely.",
@@ -976,7 +977,8 @@
     "options": {
       "system": "Systém",
       "light": "Světlý",
-      "dark": "Tmavý"
+      "dark": "Tmavý",
+      "terracotta": "Terakota"
     }
   },
   "overlay": {

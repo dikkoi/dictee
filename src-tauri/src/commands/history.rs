@@ -102,7 +102,8 @@ pub async fn update_history_limit(
 ) -> Result<(), String> {
     let mut settings = crate::settings::get_settings(&app);
     settings.history_limit = limit;
-    crate::settings::write_settings(&app, settings);
+    crate::settings::try_write_settings(&app, settings).map_err(|e| e.to_string())?;
+    crate::config_recovery::enable_retention(&app);
 
     history_manager
         .cleanup_old_entries()
@@ -131,7 +132,8 @@ pub async fn update_recording_retention_period(
 
     let mut settings = crate::settings::get_settings(&app);
     settings.recording_retention_period = retention_period;
-    crate::settings::write_settings(&app, settings);
+    crate::settings::try_write_settings(&app, settings).map_err(|e| e.to_string())?;
+    crate::config_recovery::enable_retention(&app);
 
     history_manager
         .cleanup_old_entries()

@@ -943,6 +943,7 @@
     "microphoneSilentTitle": "マイクが無音です",
     "microphoneSilent": "マイクから無音しか届いていません。ミュートになっていないか確認するか、設定で別のマイクを選択してください。",
     "recordingFailedTitle": "録音の開始に失敗しました",
+    "recordingInterruptedTitle": "録音が中断されました",
     "modelLoadFailed": "このモデルを読み込めませんでした。もう一度試すか、別のモデルを選択してください。",
     "modelLoadFailedTitle": "モデルの読み込みに失敗しました",
     "noModelSelected": "設定 > モデルでモデルをダウンロードまたは選択してください。",
@@ -976,7 +977,8 @@
     "options": {
       "system": "システム",
       "light": "ライト",
-      "dark": "ダーク"
+      "dark": "ダーク",
+      "terracotta": "テラコッタ"
     }
   },
   "overlay": {

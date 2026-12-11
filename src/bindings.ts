@@ -640,6 +640,92 @@ async openRecordingsFolder() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async getStorageFolder(kind: StorageKind) : Promise<Result<StorageFolder, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_storage_folder", { kind }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setStorageFolder(kind: StorageKind, path: string | null, action: StorageAction, openExisting: boolean) : Promise<Result<StorageFolder, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_storage_folder", { kind, path, action, openExisting }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async inspectHistoryFolder(path: string | null) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("inspect_history_folder", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openStorageFolder(kind: StorageKind) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_storage_folder", { kind }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async configRecoveryStatus() : Promise<ConfigRecovery | null> {
+    return await TAURI_INVOKE("config_recovery_status");
+},
+async restartAfterConfigEdit() : Promise<void> {
+    return await TAURI_INVOKE("restart_after_config_edit");
+},
+async openRecoveryConfig() : Promise<Result<null, string>> {
+    try {
+        return { status: "ok", data: await TAURI_INVOKE("open_recovery_config") };
+    } catch (e) {
+        if(e instanceof Error) throw e;
+        return { status: "error", error: e as string };
+    }
+},
+async startFactoryRecovery(history: string) : Promise<Result<null, string>> {
+    try {
+        return { status: "ok", data: await TAURI_INVOKE("start_factory_recovery", { history }) };
+    } catch (e) {
+        if(e instanceof Error) throw e;
+        return { status: "error", error: e as string };
+    }
+},
+async needsStorageSetup() : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("needs_storage_setup") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async finishStorageSetup(models: string | null, history: string | null, openExisting: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("finish_storage_setup", { models, history, openExisting }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getStorageLocations() : Promise<Result<StorageLocation[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_storage_locations") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openStorageLocation(key: string, path: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_storage_location", { key, path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async openLogDir() : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("open_log_dir") };
@@ -1127,6 +1213,11 @@ export type PreviewSettings = {
     paragraph_separator: "new_line" | "blank_line" | "ellipsis" | "space" | "dash" | "divider";
     paragraph_layout_on_retry: boolean;
 };
+export type StorageFolder = { active: string; default: string; pending: string | null; error: string | null }
+export type ConfigRecovery = { mode: string; path: string; reason: string; backup_error: string | null; history: string | null }
+export type StorageAction = "use_folder" | "transfer" | "cancel"
+export type StorageLocation = { key: string; path: string; available: boolean }
+export type StorageKind = "models" | "history"
 export type AppSettings = { 
 preview?: PreviewSettings;
 /**
@@ -1377,7 +1468,7 @@ detail: string | null }
 /**
  * The frontend maps each code to its text in `src/lib/notices.ts`.
  */
-export type NoticeCode = "TranscriptionFailed" | "PasteFailed" | "PasteBlockedElevated" | "NoMicrophone" | "MicrophoneSilent" | "MicPermissionDenied" | "RecordingFailed" | "ModelLoadFailed" | "NoModelSelected" | "PostProcessFailed" | "FileTranscriptionFailed" | "FilePostProcessFailed"
+export type NoticeCode = "TranscriptionFailed" | "PasteFailed" | "PasteBlockedElevated" | "NoMicrophone" | "MicrophoneSilent" | "MicPermissionDenied" | "RecordingFailed" | "RecordingInterrupted" | "ModelLoadFailed" | "NoModelSelected" | "PostProcessFailed" | "FileTranscriptionFailed" | "FilePostProcessFailed"
 export type NoticeLevel = 
 /**
  * Nothing came out, or Handy can't do its job.
@@ -1543,7 +1634,7 @@ export type StreamWorkKind = "transcribing" | "polishing"
  * UI appearance mode. `System` follows the OS `prefers-color-scheme`; `Light`
  * and `Dark` force one of the two palettes Handy already ships.
  */
-export type Theme = "system" | "light" | "dark"
+export type Theme = "system" | "light" | "dark" | "terracotta_light" | "terracotta_dark"
 export type TranscribeAcceleratorSetting = "auto" | "cpu" | "gpu"
 /**
  * Emitted when a dictation finishes (not on cancel); onboarding uses it to measure speed.

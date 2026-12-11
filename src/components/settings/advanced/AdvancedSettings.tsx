@@ -1,4 +1,6 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { commands, type ConfigRecovery } from "@/bindings";
+import { ConfigRecoveryNotice } from "../ConfigRecoveryNotice";
 import { useTranslation } from "react-i18next";
 import { ShowOverlay } from "../ShowOverlay";
 import { ModelUnloadTimeoutSetting } from "../ModelUnloadTimeout";
@@ -26,11 +28,16 @@ import { LazyStreamClose } from "../LazyStreamClose";
 import { AirPodsMode } from "../AirPodsMode";
 import { FillerWordRemoval } from "../FillerWordRemoval";
 import { VadBackendSelector } from "../VadBackendSelector";
+import { StorageSettings } from "../general/StorageSettings";
 import { PreviewControls } from "./PreviewControls";
 
 export const AdvancedSettings: React.FC = () => {
   const { t } = useTranslation();
   const { getSetting } = useSettings();
+  const [recovery, setRecovery] = useState<ConfigRecovery | null>(null);
+  useEffect(() => {
+    void commands.configRecoveryStatus().then(setRecovery).catch(console.warn);
+  }, []);
   const experimentalEnabled = getSetting("experimental_enabled") || false;
 
   return (
@@ -66,6 +73,9 @@ export const AdvancedSettings: React.FC = () => {
           grouped={true}
         />
       </SettingsGroup>
+
+      {recovery && <ConfigRecoveryNotice status={recovery} />}
+      <StorageSettings />
 
       {experimentalEnabled && (
         <SettingsGroup title={t("settings.advanced.groups.experimental")}>

@@ -46,6 +46,7 @@ pub enum NoticeCode {
     MicrophoneSilent,
     MicPermissionDenied,
     RecordingFailed,
+    RecordingInterrupted,
     ModelLoadFailed,
     NoModelSelected,
     PostProcessFailed,
@@ -66,7 +67,9 @@ impl NoticeCode {
             | Self::ModelLoadFailed
             | Self::NoModelSelected
             | Self::FileTranscriptionFailed => NoticeLevel::Error,
-            Self::PostProcessFailed | Self::FilePostProcessFailed => NoticeLevel::Warning,
+            Self::RecordingInterrupted | Self::PostProcessFailed | Self::FilePostProcessFailed => {
+                NoticeLevel::Warning
+            }
         }
     }
 
@@ -80,6 +83,7 @@ impl NoticeCode {
             Self::MicrophoneSilent => &strings.microphone_silent_title,
             Self::MicPermissionDenied => &strings.mic_permission_denied_title,
             Self::RecordingFailed => &strings.recording_failed_title,
+            Self::RecordingInterrupted => &strings.recording_interrupted_title,
             Self::ModelLoadFailed => &strings.model_load_failed_title,
             Self::NoModelSelected => &strings.no_model_selected_title,
             Self::PostProcessFailed => &strings.post_process_failed_title,

@@ -3,13 +3,9 @@ import { commands, type Theme } from "@/bindings";
 /**
  * Appearance theme handling.
  *
- * Handy already ships a full light palette and a full dark palette (see
- * `App.css`). This module lets the user pick which one is used instead of
- * always following the OS:
  *  - `system` removes the override so the `prefers-color-scheme` media query
- *    governs (the historical behaviour).
- *  - `light` / `dark` set `data-theme` on the document root, whose
- *    higher-specificity CSS selectors win over the media query.
+ *    governs.
+ *  - Explicit palettes set `data-theme` on the document root for theme.css.
  *
  * The choice is persisted in `AppSettings` (source of truth) and mirrored to
  * localStorage so it can be applied synchronously on boot, before React mounts,
@@ -18,10 +14,16 @@ import { commands, type Theme } from "@/bindings";
 
 export const THEME_STORAGE_KEY = "handy.theme";
 
-export const THEME_OPTIONS: Theme[] = ["system", "light", "dark"];
+export const THEME_OPTIONS: Theme[] = [
+  "system",
+  "light",
+  "dark",
+  "terracotta_light",
+  "terracotta_dark",
+];
 
 const isTheme = (value: unknown): value is Theme =>
-  value === "system" || value === "light" || value === "dark";
+  THEME_OPTIONS.some((theme) => theme === value);
 
 /** Apply a theme to the document root and remember it for the next launch. */
 export const applyTheme = (theme: Theme): void => {
@@ -43,6 +45,7 @@ export const applyTheme = (theme: Theme): void => {
 export const getStoredTheme = (): Theme => {
   try {
     const stored = localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === "terracotta") return "terracotta_light";
     if (isTheme(stored)) return stored;
   } catch {
     // ignore

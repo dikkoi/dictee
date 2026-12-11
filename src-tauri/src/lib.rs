@@ -9,6 +9,7 @@ mod chinese_script;
 pub mod cli;
 mod clipboard;
 mod commands;
+mod config_recovery;
 pub mod engine_supervisor;
 mod helpers;
 mod input;
@@ -25,6 +26,7 @@ pub mod portable;
 mod primary_selection;
 mod secure_input;
 mod settings;
+mod storage;
 mod shortcut;
 mod signal_handle;
 mod system_languages;
@@ -261,8 +263,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
             )
             .unwrap(),
         )
-        .tooltip(tray::tray_tooltip())
-        .icon_as_template(true);
+        .tooltip(tray::tray_tooltip());
 
     // Windows notification-area convention: left click opens the app, right click
     // shows the menu. Elsewhere (macOS menu bar, Linux) the menu stays on left click.
@@ -769,6 +770,18 @@ pub fn run(cli_args: CliArgs) {
             commands::get_log_dir_path,
             commands::set_log_level,
             commands::open_recordings_folder,
+            config_recovery::config_recovery_status,
+            config_recovery::open_recovery_config,
+            config_recovery::restart_after_config_edit,
+            config_recovery::start_factory_recovery,
+            storage::get_storage_folder,
+            storage::set_storage_folder,
+            storage::inspect_history_folder,
+            storage::open_storage_folder,
+            storage::needs_storage_setup,
+            storage::finish_storage_setup,
+            storage::get_storage_locations,
+            storage::open_storage_location,
             commands::open_log_dir,
             commands::open_app_data_dir,
             commands::check_apple_intelligence_available,
@@ -857,54 +870,7 @@ pub fn run(cli_args: CliArgs) {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .device_event_filter(tauri::DeviceEventFilter::Always)
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(
-            LogBuilder::new()
-                .level(log::LevelFilter::Trace) // Set to most verbose level globally
-                .max_file_size(500_000)
-                .rotation_strategy(RotationStrategy::KeepOne)
-                .clear_targets()
-                .targets([
-                    // Console output respects RUST_LOG environment variable. In
-                    // headless mode (--transcribe-file/--list-devices/--list-models)
-                    // stdout carries only the result (JSON or plain), so send console
-                    // logs to stderr instead to keep stdout clean for CI parsing.
-                    Target::new(if headless_mode {
-                        TargetKind::Stderr
-                    } else {
-                        TargetKind::Stdout
-                    })
-                    .filter({
-                        let console_filter = console_filter.clone();
-                        move |metadata| console_filter.enabled(metadata)
-                    }),
-                    // File logs respect the user's settings (stored in FILE_LOG_LEVEL atomic)
-                    Target::new(if let Some(data_dir) = portable::data_dir() {
-                        TargetKind::Folder {
-                            path: data_dir.join("logs"),
-                            file_name: Some("handy".into()),
-                        }
-                    } else {
-                        TargetKind::LogDir {
-                            file_name: Some("handy".into()),
-                        }
-                    })
-                    .filter(|metadata| {
-                        let file_level = FILE_LOG_LEVEL.load(Ordering::Relaxed);
-                        metadata.level() <= level_filter_from_u8(file_level)
-                    }),
-                    // Stream logs to the webview (via the `log://log` event) so the
-                    // debug panel's live log viewer can show them in real time. Only
-                    // active while debug mode is on (its sole consumer), and shares the
-                    // file log level so the "Log Level" setting controls verbosity.
-                    Target::new(TargetKind::Webview).filter(|metadata| {
-                        WEBVIEW_LOG_STREAMING.load(Ordering::Relaxed)
-                            && metadata.level()
-                                <= level_filter_from_u8(FILE_LOG_LEVEL.load(Ordering::Relaxed))
-                    }),
-                ])
-                .build(),
-        );
+        .plugin(tauri_plugin_dialog::init());
 
     #[cfg(target_os = "macos")]
     {
@@ -918,6 +884,10 @@ pub fn run(cli_args: CliArgs) {
     // instance instead.
     if !headless_mode {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if app.try_state::<TranscriptionCoordinator>().is_none() {
+                show_main_window(app);
+                return;
+            }
             if args.iter().any(|a| a == "--toggle-transcription") {
                 signal_handle::send_transcription_input(app, "transcribe", "CLI");
             } else if args.iter().any(|a| a == "--toggle-post-process") {
@@ -948,7 +918,6 @@ pub fn run(cli_args: CliArgs) {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_macos_permissions::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -957,6 +926,61 @@ pub fn run(cli_args: CliArgs) {
         .manage(cli_args.clone())
         .manage(notices::NoticeStore::default())
         .setup(move |app| {
+            app.handle().plugin(
+                LogBuilder::new()
+                    .level(log::LevelFilter::Trace) // Set to most verbose level globally
+                    .max_file_size(500_000)
+                    .rotation_strategy(RotationStrategy::KeepOne)
+                    .clear_targets()
+                    .targets([
+                        // Console output respects RUST_LOG environment variable. In
+                        // headless mode (--transcribe-file/--list-devices/--list-models)
+                        // stdout carries only the result (JSON or plain), so send console
+                        // logs to stderr instead to keep stdout clean for CI parsing.
+                        Target::new(if headless_mode {
+                            TargetKind::Stderr
+                        } else {
+                            TargetKind::Stdout
+                        })
+                        .filter({
+                            let console_filter = console_filter.clone();
+                            move |metadata| console_filter.enabled(metadata)
+                        }),
+                        // File logs respect the user's settings (stored in FILE_LOG_LEVEL atomic)
+                        Target::new(TargetKind::Folder {
+                            path: storage::logs_path(app.handle())?,
+                            file_name: Some("handy".into()),
+                        })
+                        .filter(|metadata| {
+                            let file_level = FILE_LOG_LEVEL.load(Ordering::Relaxed);
+                            metadata.level() <= level_filter_from_u8(file_level)
+                        }),
+                        // Stream logs to the webview (via the `log://log` event) so the
+                        // debug panel's live log viewer can show them in real time. Only
+                        // active while debug mode is on (its sole consumer), and shares the
+                        // file log level so the "Log Level" setting controls verbosity.
+                        Target::new(TargetKind::Webview).filter(|metadata| {
+                            WEBVIEW_LOG_STREAMING.load(Ordering::Relaxed)
+                                && metadata.level()
+                                    <= level_filter_from_u8(FILE_LOG_LEVEL.load(Ordering::Relaxed))
+                        }),
+                    ])
+                    .build(),
+            )?;
+            config_recovery::initialize(app.handle())?;
+            let blocked = config_recovery::blocked(app.handle());
+            let recovering = config_recovery::recovery(app.handle()).is_some();
+            if blocked && headless_mode {
+                return Err(anyhow::anyhow!("Dictee could not load the working configuration or its backup").into());
+            }
+            let storage_setup = !headless_mode && !recovering && storage::initialize_first_run_state(app.handle())?;
+            if !storage_setup && !recovering {
+                storage::migrate_legacy(app.handle(), !headless_mode)?;
+                if !headless_mode {
+                    storage::apply_pending(app.handle())?;
+                }
+            }
+
             #[cfg(target_os = "windows")]
             log::info!(
                 "Vulkan layer policy: VK_LOADER_LAYERS_DISABLE={:?}, HANDY_KEEP_VULKAN_IMPLICIT_LAYERS={}",
@@ -1020,8 +1044,7 @@ pub fn run(cli_args: CliArgs) {
                 return Ok(());
             }
 
-            // Create main window programmatically so we can set data_directory
-            // for portable mode (redirects WebView2 cache to portable Data dir)
+            // Set the same WebView data directory for the main window and overlay.
             let mut win_builder =
                 tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("/".into()))
                     .title("dictée")
@@ -1031,8 +1054,8 @@ pub fn run(cli_args: CliArgs) {
                     .maximizable(true)
                     .visible(false);
 
-            if let Some(data_dir) = portable::data_dir() {
-                win_builder = win_builder.data_directory(data_dir.join("webview"));
+            if let Some(path) = storage::webview_path(app.handle())? {
+                win_builder = win_builder.data_directory(path);
             }
 
             // Only used on macOS (to size it) and Windows (to disable WebView2
@@ -1106,9 +1129,14 @@ pub fn run(cli_args: CliArgs) {
             let _ = tauri::async_runtime::handle();
             WEBVIEW_LOG_STREAMING.store(settings.debug_mode, Ordering::Relaxed);
             let app_handle = app.handle().clone();
+            if storage_setup || blocked {
+                show_main_window(&app_handle);
+                return Ok(());
+            }
             app.manage(TranscriptionCoordinator::new(app_handle.clone()));
 
             initialize_core_logic(&app_handle);
+            config_recovery::checkpoint(&app_handle);
 
             // Secure Input monitor (macOS): detects stuck secure input that
             // silently blocks keyed shortcuts, warns the user, and activates
@@ -1162,6 +1190,10 @@ pub fn run(cli_args: CliArgs) {
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
+                if window.app_handle().try_state::<TranscriptionCoordinator>().is_none() {
+                    window.app_handle().exit(0);
+                    return;
+                }
                 api.prevent_close();
                 let _res = window.hide();
 

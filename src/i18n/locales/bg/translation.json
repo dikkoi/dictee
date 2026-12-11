@@ -943,6 +943,7 @@
     "microphoneSilentTitle": "Микрофонът е безмълвен",
     "microphoneSilent": "Микрофонът изпраща само тишина. Проверете дали не е заглушен или изберете друг микрофон от Настройки.",
     "recordingFailedTitle": "Записът не стартира",
+    "recordingInterruptedTitle": "Записът е прекъснат",
     "modelLoadFailed": "Handy не можа да зареди този модел. Опитайте отново или изберете друг.",
     "modelLoadFailedTitle": "Моделът не се зареди",
     "noModelSelected": "Изтеглете или изберете модел от Настройки > Модели.",
@@ -976,7 +977,8 @@
     "options": {
       "system": "Системна",
       "light": "Светла",
-      "dark": "Тъмна"
+      "dark": "Тъмна",
+      "terracotta": "Теракота"
     }
   },
   "overlay": {

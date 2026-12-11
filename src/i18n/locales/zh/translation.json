@@ -943,6 +943,7 @@
     "microphoneSilentTitle": "麦克风没有声音",
     "microphoneSilent": "麦克风只传来了静音。请检查它是否已静音，或在 设置 中选择其他麦克风。",
     "recordingFailedTitle": "录音启动失败",
+    "recordingInterruptedTitle": "录音已中断",
     "modelLoadFailed": "Handy 无法加载此模型。请重试或选择其他模型。",
     "modelLoadFailedTitle": "加载模型失败",
     "noModelSelected": "请在 设置 > 模型 中下载或选择一个模型。",
@@ -976,7 +977,8 @@
     "options": {
       "system": "跟随系统",
       "light": "浅色",
-      "dark": "深色"
+      "dark": "深色",
+      "terracotta": "陶土色"
     }
   },
   "overlay": {

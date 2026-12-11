@@ -26,7 +26,14 @@ import "./i18n";
 import { useModelStore } from "./stores/modelStore";
 import { useNoticeStore } from "./stores/noticeStore";
 import { useTranscriptionJobsStore } from "./stores/transcriptionJobsStore";
-useModelStore.getState().initialize();
+import { commands } from "@/bindings";
+void commands.configRecoveryStatus().then(async (recovery) => {
+  if (recovery?.mode === "blocked") return;
+  const result = await commands.needsStorageSetup();
+  if (result.status === "ok" && !result.data) {
+    return useModelStore.getState().initialize();
+  }
+}).catch((error) => console.warn("Failed to check storage startup:", error));
 useTranscriptionJobsStore.getState().initialize();
 useNoticeStore.getState().initialize();
 

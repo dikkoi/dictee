@@ -1,5 +1,5 @@
 use super::{AudioFrameCallback, CaptureSink, CaptureVad, LevelCallback, VadPolicy};
-use crate::audio_toolkit::vad::{VadFrame, VoiceActivityDetector};
+use crate::audio_toolkit::vad::{SmoothedVad, VadFrame, VoiceActivityDetector};
 use handy_recorder::{AudioChunk, Sink};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -159,6 +159,32 @@ fn vad_keeps_speech_frames_only() {
 }
 
 #[test]
+fn stop_keeps_pending_voiced_onset_without_padding_or_duplicates() {
+    for policy in [VadPolicy::Offline, VadPolicy::Streaming] {
+        let mut h = harness(policy);
+        h.sink.vad.detector = Box::new(SmoothedVad::new(
+            Box::new(ScriptedVad {
+                frame_samples: FRAME,
+                ..Default::default()
+            }),
+            3,
+            0,
+            2,
+        ));
+        h.sink.process_chunk(chunk(&[1.0; FRAME], FRAME));
+        h.sink.process_chunk(chunk(&[2.0; FRAME], FRAME));
+        h.sink.process_chunk(chunk(&[0.0; FRAME], FRAME));
+        h.sink.process_chunk(chunk(&[3.0, 4.0, 0.0, 0.0], 2));
+
+        let spoken = [[1.0; FRAME], [2.0; FRAME]].concat();
+        assert_eq!(*h.fed.lock().unwrap(), spoken);
+        let expected = [spoken.as_slice(), &[3.0, 4.0]].concat();
+        assert_eq!(h.sink.finish().samples, expected);
+        assert_eq!(*h.fed.lock().unwrap(), expected);
+    }
+}
+
+#[test]
 fn pause_boundaries_follow_delivered_audio_and_leave_the_tail_for_stop() {
     let h = harness(VadPolicy::Pauses { pause_ms: 1000 });
     let (tx, rx) = mpsc::channel();
@@ -192,16 +218,16 @@ fn continuous_speech_waits_for_a_pause_past_thirty_seconds() {
         send: Arc::new(move |end| tx.send(end).unwrap()),
         last_cut: 0,
         quiet: 0,
-        pause_samples: 16_000,
+        pause_samples: Some(16_000),
     };
     let end = 65 * 16_000;
     for samples in (FRAME..=end).step_by(FRAME) {
-        boundaries.observe(samples, FRAME, true, true);
+        boundaries.observe(samples, FRAME, true, true, false);
     }
     assert!(rx.try_recv().is_err());
-    boundaries.observe(end, 16_000 - FRAME, false, false);
+    boundaries.observe(end, 16_000 - FRAME, false, false, false);
     assert!(rx.try_recv().is_err());
-    boundaries.observe(end, FRAME, false, false);
+    boundaries.observe(end, FRAME, false, false, false);
     assert_eq!(rx.try_recv().unwrap(), end);
 }
 
@@ -213,12 +239,12 @@ fn configured_pause_applies_even_after_twenty_seconds_of_speech() {
             send: Arc::new(move |end| tx.send(end).unwrap()),
             last_cut: 0,
             quiet: 0,
-            pause_samples: pause_ms * 16,
+            pause_samples: Some(pause_ms * 16),
         };
         let end = 21 * 16_000;
-        boundaries.observe(end, pause_ms * 16 - FRAME, false, false);
+        boundaries.observe(end, pause_ms * 16 - FRAME, false, false, false);
         assert!(rx.try_recv().is_err());
-        boundaries.observe(end, FRAME, false, false);
+        boundaries.observe(end, FRAME, false, false, false);
         assert_eq!(rx.try_recv().unwrap(), end);
     }
 }

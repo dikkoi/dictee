@@ -160,6 +160,19 @@ impl VoiceActivityDetector for SmoothedVad {
         })
     }
 
+    fn finish_tail(&mut self) -> &[f32] {
+        self.temp_out.clear();
+        let start = self.frame_buffer.len().saturating_sub(self.onset_counter);
+        for frame in self.frame_buffer.iter_mut().skip(start) {
+            if frame.voiced && !frame.emitted {
+                self.temp_out.extend_from_slice(&frame.samples);
+                frame.emitted = true;
+            }
+        }
+        self.onset_counter = 0;
+        &self.temp_out
+    }
+
     fn reset(&mut self) {
         self.inner_vad.reset();
         self.frame_buffer.clear();

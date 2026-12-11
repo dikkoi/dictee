@@ -16,7 +16,7 @@ const HOOK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Returns the hook's output, or `text` unchanged if there's no hook or it
 /// fails. Dropping the future kills the hook, so callers can cancel it.
 pub async fn apply(app: &AppHandle, text: String) -> String {
-    let Ok(dir) = crate::portable::app_data_dir(app) else {
+    let Ok(dir) = crate::storage::data_root(app) else {
         return text;
     };
     let hook = dir.join("hooks").join("transcription");

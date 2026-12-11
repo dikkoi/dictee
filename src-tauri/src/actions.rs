@@ -8,7 +8,7 @@ use crate::managers::model::ModelManager;
 use crate::managers::transcription::policy::{live_decode, LiveDecode, ModelTraits};
 use crate::managers::transcription::StreamWorkKind;
 use crate::managers::transcription::{Transcription, TranscriptionManager};
-use crate::notices::{self, Notice, NoticeCode, NoticeSource};
+use crate::notices::{self, Notice, NoticeCode, NoticeLevel, NoticeSource};
 use crate::settings::{get_settings, AppSettings, OverlayStyle, APPLE_INTELLIGENCE_PROVIDER_ID};
 use crate::shortcut;
 use crate::tray::{set_tray_state, TrayIconState};
@@ -82,9 +82,25 @@ fn empty_outcome(input_silent: bool) -> TranscriptionOutcome {
 fn finish_without_text(
     app: &AppHandle,
     input_silent: bool,
+    interrupted: bool,
+    session: u64,
     sample_count: usize,
     stop_time: Instant,
 ) {
+    if interrupted {
+        let notice = Notice {
+            level: NoticeLevel::Error,
+            ..Notice::new(NoticeCode::RecordingInterrupted, NoticeSource::Dictation)
+        };
+        if RECORDING_SESSION.load(Ordering::SeqCst) == session {
+            notices::raise(app, notice);
+            set_tray_state(app, TrayIconState::Idle);
+        } else {
+            notices::raise_without_overlay(app, notice);
+        }
+        emit_transcription_complete(app, TranscriptionOutcome::Failed, sample_count, stop_time);
+        return;
+    }
     if input_silent {
         warn!("The microphone sent only digital silence; nothing was transcribed");
         notices::raise(
@@ -769,15 +785,23 @@ impl ShortcutAction for TranscribeAction {
             );
 
             let stop_recording_time = Instant::now();
-            if let Some((samples, raw_samples, vad_samples)) = rm.stop_recording(&binding_id, cancel_generation) {
+            let session = RECORDING_SESSION.load(Ordering::SeqCst);
+            if let Some(recording) = rm.stop_recording(&binding_id, cancel_generation) {
+                let interrupted = recording.interrupted();
+                let input_silent = recording.input_silent;
+                let raw_samples = recording.raw_samples;
+                let vad_samples = recording.vad_samples;
+                if recording.dropped_frames > 0 {
+                    warn!("Recording dropped {} microphone frames", recording.dropped_frames);
+                }
+                let samples = recording.samples;
                 let mut perf = crate::managers::transcription::DictationPerf::new(raw_samples, vad_samples, stop_time, get_settings(&ah).preview);
-                // Read now: by the time transcribing ends, another take may
-                // have replaced it.
-                let input_silent = rm.last_input_silent();
                 debug!(
-                    "Recording stopped and samples retrieved in {:?}, sample count: {}",
+                    "Recording stopped and samples retrieved in {:?}, sample count: {}, xruns: {}, dropped frames: {}",
                     stop_recording_time.elapsed(),
-                    samples.len()
+                    samples.len(),
+                    recording.xruns,
+                    recording.dropped_frames,
                 );
 
                 if rm.was_cancelled_since(cancel_generation) {
@@ -794,7 +818,7 @@ impl ShortcutAction for TranscribeAction {
                     // and block the next start_stream.
                     tm.cancel_stream();
                     perf.log(None, &"no_audio");
-                    finish_without_text(&ah, input_silent, 0, stop_time);
+                    finish_without_text(&ah, input_silent, interrupted, session, 0, stop_time);
                 } else {
                     // Save WAV concurrently with transcription
                     let sample_count = samples.len();
@@ -911,14 +935,11 @@ impl ShortcutAction for TranscribeAction {
 
                             if final_text.is_empty() {
                                 perf.log(None, &"no_text");
-                                finish_without_text(&ah, input_silent, sample_count, stop_time);
+                                finish_without_text(&ah, input_silent, interrupted, session, sample_count, stop_time);
                             } else {
                                 let ah_clone = ah.clone();
                                 let post_process_failed = processed.post_process_failed;
                                 let rm_for_paste = Arc::clone(&rm);
-                                // Taken before the paste thread exists, and so
-                                // before the next session can start.
-                                let session = RECORDING_SESSION.load(Ordering::SeqCst);
                                 // Off the main thread: paste sleeps between steps, and a
                                 // paste into Handy's own windows needs the main thread free.
                                 std::thread::Builder::new()
@@ -957,12 +978,19 @@ impl ShortcutAction for TranscribeAction {
                                                             NoticeSource::Dictation,
                                                         );
                                                     }
-                                                    let notice = post_process_failed.then(|| {
-                                                        Notice::new(
-                                                            NoticeCode::PostProcessFailed,
+                                                    let notice = if interrupted {
+                                                        Some(Notice::new(
+                                                            NoticeCode::RecordingInterrupted,
                                                             NoticeSource::Dictation,
-                                                        )
-                                                    });
+                                                        ))
+                                                    } else {
+                                                        post_process_failed.then(|| {
+                                                            Notice::new(
+                                                                NoticeCode::PostProcessFailed,
+                                                                NoticeSource::Dictation,
+                                                            )
+                                                        })
+                                                    };
                                                     (TranscriptionOutcome::Typed, notice)
                                                 }
                                                 Ok(utils::PasteOutcome::Blocked) => (
@@ -1045,14 +1073,20 @@ impl ShortcutAction for TranscribeAction {
 
                             perf.log(None, &TranscriptionOutcome::Failed);
                             error!("Transcription failed: {}", err);
-                            notices::raise(
-                                &ah,
-                                Notice::new(
-                                    NoticeCode::TranscriptionFailed,
-                                    NoticeSource::Dictation,
-                                )
-                                .with_detail(err.to_string()),
-                            );
+                            let notice = if interrupted {
+                                Notice {
+                                    level: NoticeLevel::Error,
+                                    ..Notice::new(NoticeCode::RecordingInterrupted, NoticeSource::Dictation)
+                                }
+                            } else {
+                                Notice::new(NoticeCode::TranscriptionFailed, NoticeSource::Dictation)
+                            }
+                            .with_detail(err.to_string());
+                            if RECORDING_SESSION.load(Ordering::SeqCst) == session {
+                                notices::raise(&ah, notice);
+                            } else {
+                                notices::raise_without_overlay(&ah, notice);
+                            }
                             // Save entry with empty text so user can retry
                             if wav_saved {
                                 if let Err(save_err) = hm.save_entry(
