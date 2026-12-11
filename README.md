@@ -2,21 +2,21 @@
 
 **Local desktop dictation with a focus on Windows and Russian-language recognition.**
 
-Dictée is an independent fork of Handy. Press a shortcut, speak, and insert the resulting text into the app you are using. Recognition runs on your computer once a model is installed. Model downloads and optional online text post-processing use the network. [Original Handy project](https://github.com/cjpais/Handy)
+Dictée is an independent fork of Handy. Press a shortcut, speak, and insert the resulting text into the app you are using. Recognition runs on your computer once a model is installed. Dictée adds live previews, GigaAM recognition, and Windows-specific recording and clipboard controls. [Original Handy project](https://github.com/cjpais/Handy)
 
 ## Why Dictée?
 
-The fork adapts Handy’s local dictation workflow for longer dictation, Russian-language models, and more reliable recording and insertion on Windows. All modifications in this fork were made with AI tools, with a small amount of human assistance. CJ Pais and the Handy contributors created the original application.
+The fork adapts Handy’s local dictation workflow for longer dictation, Russian-language models, and more reliable recording and insertion on Windows. Dictée is developed with extensive use of AI-assisted software engineering, guided by human design decisions, practical testing, and everyday use. The original application was created by CJ Pais and the Handy contributors.
 
 ### What Dictée adds
 
-- **Long dictation.** Use a sliding window or recognize completed speech segments with VAD Chunking for a live preview. The pause length for VAD chunks is configurable. Dictée inserts the finalized text once you finish. Optional paragraph formatting can follow sentence-ending pauses or group sentences near a target length, with a choice of separators and an option to reuse the layout when retrying a history entry.
-- **Windows microphone capture.** The recorder requests a 500 ms WASAPI buffer and uses the system buffer if the device rejects it. If capture is interrupted, Dictée warns you and inserts any usable recognized fragment. This behavior has been exercised with local Windows microphones.
-- **Recognition and voice detection.** The model catalog includes GigaAM v4 E2E-RNN-T for Russian. Compatible Windows x64 setups can also select the separate audio.cpp recognition engine or use GigaAM VAD independently of the recognizer.
+- **Live dictation.** Native Streaming feeds audio into a compatible recognizer as you speak and shows partial results. Sliding Window previews recent audio, and VAD Chunking recognizes completed speech segments with a configurable pause length. Dictée inserts the final text once, when dictation ends. Optional paragraph formatting follows sentence-ending pauses or groups sentences near a target length. You can also apply it when retranscribing a history entry.
+- **Windows microphone capture.** The recorder requests a 500 ms WASAPI buffer and uses the system buffer if the device rejects it. If the microphone disconnects, Dictée warns you and can insert the speech already captured. VAD preserves audio around speech boundaries and flushes buffered speech at stop so a trailing syllable can reach the recognizer. Debug logs report platform buffer overruns or underruns (xruns) separately from frames dropped by Dictée’s capture queue.
+- **Recognition and voice detection.** Dictée adds GigaAM v4 for Russian and English. The optional audio.cpp engine provides native streaming with GigaAM v4 RNN-T on Windows x64. GigaAM VAD can be selected independently of the recognition engine.
 - **Windows clipboard controls.** Restore the previous clipboard, keep the dictated text with or without Windows clipboard history, or clear the active clipboard after inserting. Debug settings include control over how long the Windows paste modifier is held.
-- **Benchmarks and diagnostics.** Benchmark Lab compares models and dictation modes using saved recordings and exports results as JSON. Fast Simulation supports Standard and VAD Chunking in live replay. Debug logs report dictation timings and Windows paste stages.
-- **Storage and history.** Choose model and history folders separately, or select an existing history during setup. Settings recovery pauses automatic history cleanup. Search and sort dictations, including favorites first or longest first.
-- **Appearance.** Dictée has its own icon and a Terracotta theme for the app and recording overlay, alongside System, Light, and Dark.
+- **Benchmarks and diagnostics.** Benchmark Lab replays the same saved audio across recognition engines, models, VAD backends, and supported settings such as streaming context size. It exports results as JSON. Fast Simulation supports Standard and VAD Chunking in live replay. Debug logs report dictation timings and Windows paste stages.
+- **Storage and history.** Connect existing model and history folders. New profiles keep dictation text and recordings indefinitely by default. Dictée can start from a settings backup if the primary configuration cannot be read. Search and sort dictations, including favorites first or longest first.
+- **Appearance.** Dictée has its own icon and Terracotta Light and Terracotta Dark themes for the app and recording overlay, alongside System, Light, and Dark.
 
 ## Quick Start
 
@@ -25,7 +25,7 @@ The fork adapts Handy’s local dictation workflow for longer dictation, Russian
 3. Open **Models**, download or install a model, and select it. Configure the recording shortcut in **General**.
 4. Put the cursor in a text field. Hold the shortcut and release it when you finish speaking, or tap twice if you use toggle recording. Hold-only and Toggle-only modes are also available.
 
-Windows x64 is the primary target for the fork. The source retains Handy’s macOS, Linux, and Windows ARM64 build paths. See the platform notes below for inherited behavior and limitations. The optional audio.cpp and GigaAM VAD integrations require Windows x64.
+Windows x64 is Dictée’s primary target. Capture and interruption recovery were tested with local Windows microphones. Windows ARM64, macOS, and Linux retain Handy’s build paths and have yet to receive the same Dictée testing. The optional audio.cpp and GigaAM VAD integrations require Windows x64.
 
 On Debian or Ubuntu, use `sudo apt install ./your-package.deb` to install a locally built or downloaded Debian package with its dependencies. If you already used `dpkg` and dependencies are missing, run `sudo apt --fix-broken install`.
 
@@ -55,6 +55,15 @@ For an installer, use `bun run tauri build` with the bundling tools for your pla
 | transcribe.cpp | Default local engine for Whisper GGML and compatible GGUF models. The catalog includes Whisper, Parakeet, GigaAM, Moonshine, SenseVoice, Canary, Nemotron, Cohere Transcribe, Fun-ASR, Qwen3-ASR, Granite Speech, and other families. Acceleration depends on the build and model. Windows x64 builds include Vulkan, and Apple Silicon builds include Metal. |
 | audio.cpp | Optional Windows x64 engine using GigaAM v4 RNN-T on Vulkan. It requires a compatible audio.cpp 0.5.x runtime in `audio-cpp/` beside the executable and `gigaam-v4-rnnt-q8_0.gguf` in the active model folder. Dictée keeps your transcribe.cpp model selection when you change engines. |
 
+#### GigaAM v4 in Dictée
+
+| Engine | Variant | Live recognition |
+| --- | --- | --- |
+| transcribe.cpp | E2E-RNN-T, Q8_0, model ID `gigaam-v4-e2e-rnnt` | Sliding Window and VAD Chunking can use batch inference on portions of the recording. |
+| audio.cpp | RNN-T, Q8_0, model ID `audio-cpp-gigaam-v4` | Native Streaming carries the model’s stream state across audio chunks and flushes it when you stop. |
+
+GigaAM was developed by the Salute Developers team. The audio.cpp integration uses the GigaAM port from the amx-community fork. [Original GigaAM repository](https://github.com/salute-developers/GigaAM) · [GigaAM v4 model card](https://huggingface.co/ai-sage/GigaAM-v4) · [audio.cpp upstream](https://github.com/0xShug0/audio.cpp) · [audio.cpp GigaAM port](https://github.com/amx-community/audio.cpp)
+
 Supported languages, quantizations, and compatibility with live modes vary by model. See **Models** in the app or the [model catalog](src-tauri/src/catalog/catalog.json) for specific variants. Use `--list-models` for CLI model IDs.
 
 Voice activity detection (VAD) identifies speech in the audio. On Windows x64, you can select GigaAM VAD with `gigaam_vad.dll` in the same `audio-cpp/` directory and `gigaam-v4-vad.gguf` in the active model folder. For a plain source build, supply the optional runtime files and weights separately.
@@ -68,7 +77,17 @@ Voice activity detection (VAD) identifies speech in the audio. On Windows x64, y
 | Linux | `$XDG_DATA_HOME/com.arthur.klavishnitsa/` or `~/.local/share/com.arthur.klavishnitsa/` |
 | Portable | `Data/` next to the executable. To enable it, create a file named `portable` beside the executable containing `Handy Portable Mode`. |
 
-Open **General → Storage** to see or change the active model and history folders. By default, settings live in `settings_store.json`, the settings backup in `backup/settings_store.json.bak`, models in `models/`, and logs in `logs/`. Text history is stored in `history/history.db` and its audio in `history/recordings/`. To back up a dictation history, quit Dictée and copy the whole active history folder.
+Open **Advanced → Storage** to see or change the active model and history folders. Select an existing model folder to use compatible files already on disk. To open an existing history, select the folder containing both `history.db` and `recordings/`. Folder changes take effect after a restart.
+
+By default, settings live in `settings_store.json`, models in `models/`, and logs in `logs/`. The history database is `history/history.db` and its audio is in `history/recordings/`. New profiles retain text and recordings indefinitely unless you set a retention limit or delete entries. To back up dictations, quit Dictée and copy the whole active history folder.
+
+#### Settings Recovery
+
+If an existing profile’s settings file is missing or invalid at startup, Dictée automatically tries `backup/settings_store.json.bak`. A valid backup lets you continue dictating in recovery mode. Settings changes in that session stay in memory, the primary file is left as found, and automatic history cleanup is paused. The settings backup covers configuration. The history database and recordings are stored separately.
+
+#### Privacy
+
+Speech recognition processes audio locally. Saved dictations and their audio remain in the active history folder. Model downloads contact the model host. If you enable post-processing with a remote provider, Dictée sends the recognized text to that provider for processing.
 
 ## Configuration and CLI
 
@@ -109,7 +128,7 @@ klavishnitsa --list-devices
 klavishnitsa --transcribe-file recording.wav --model MODEL_ID --repeat 3 --json
 ```
 
-Use a 16 kHz mono WAV with `--transcribe-file` (or `-f`). The command runs without the app window or microphone and uses the selected model unless you specify an installed model by ID. It skips model downloads and silence removal. Long audio can still be split at pauses. Use `--device-index N` with a transcribe.cpp model to select an index from `--list-devices`. `--repeat N` reports the best run time and `--json` produces machine-readable results.
+Use a 16 kHz mono 16-bit PCM WAV with `--transcribe-file` (or `-f`). The command runs without the app window or microphone and uses the selected model unless you specify an installed model by ID. It skips model downloads and silence removal. Long audio can still be split at pauses. Use `--device-index N` with a transcribe.cpp model to select an index from `--list-devices`. `--repeat N` reports the fastest run as `best_ms`, and `--json` produces machine-readable results.
 
 ### Transcription hook
 
@@ -149,6 +168,9 @@ If you switch between a MacBook keyboard and an external one, pick a shortcut bu
 ### Administrator Apps (Windows)
 
 Windows doesn't let Dictée paste into apps that are running as administrator, so Dictée shows an error and the transcript is saved in History. With the Handy Keys keyboard implementation, the shortcut also won't work while an administrator app is focused. This is expected. To use Dictée with these apps, run Dictée as administrator too.
+
+<details>
+<summary>Linux setup, clipboard, and global shortcuts</summary>
 
 ### Linux Notes
 
@@ -192,7 +214,7 @@ Without these tools, Dictée falls back to enigo which may have limited compatib
   - For building from source on Ubuntu/Debian, you may also need `libgtk-layer-shell-dev`.
 
 - The recording overlay is disabled by default on Linux (`Overlay Position: None`) because certain compositors treat it as the active window. When the overlay is visible it can steal focus, which prevents Dictée from pasting back into the application that triggered transcription. If you enable the overlay anyway, be aware that clipboard-based pasting might fail or end up in the wrong window.
-- Dictée picks the WebKit renderer on Linux from the linked WebKitGTK version: 2.54 and newer keep the compositor on shared memory (`WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`), older releases disable DMA-BUF rendering (`WEBKIT_DISABLE_DMABUF_RENDERER=1`). Explicit values for either variable are preserved. For rendering workarounds, see [Troubleshooting → Configure the WebKit renderer](#3-configure-the-webkit-renderer).
+- Dictée picks the WebKit renderer on Linux from the linked WebKitGTK version: 2.54 and newer keep the compositor on shared memory (`WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`), older releases disable DMA-BUF rendering (`WEBKIT_DISABLE_DMABUF_RENDERER=1`). Explicit values for either variable are preserved. For rendering workarounds, see [the Linux renderer instructions](#3-configure-the-webkit-renderer).
 - If Dictée fails to start reliably on Linux, see [Troubleshooting → Linux Startup Crashes or Instability](#linux-startup-crashes-or-instability).
 - **Global keyboard shortcuts (Wayland):** On Wayland, system-level shortcuts must be configured through your desktop environment or window manager. Use the [CLI flags](#cli-parameters) as the command for your custom shortcut.
 
@@ -251,6 +273,11 @@ Without these tools, Dictée falls back to enigo which may have limited compatib
 - Enable **"Audio Feedback"** (also in Advanced) if you still want audible confirmation of recording state
 - Users who upgrade from older versions or import settings from other platforms may need to manually apply this change
 
+</details>
+
+<details>
+<summary>Verify signatures on upstream Handy releases</summary>
+
 ## Verify Upstream Handy Release Signatures
 
 Handy release artifacts are signed with Tauri's updater signature format. Use the public key from the matching Handy release tag under `plugins.updater.pubkey`. This example applies to upstream artifacts and their matching signature files. [Handy releases](https://github.com/cjpais/Handy/releases)
@@ -286,6 +313,8 @@ Signature and comment signature verified
 
 These signature files use minisign format.
 
+</details>
+
 ## Troubleshooting
 
 ### Previous Clipboard Content Is Pasted Instead of the Transcription
@@ -302,7 +331,7 @@ If the problem persists, add your Dictée version, operating system, receiving a
 
 If Dictée cannot download a model through your network, download the file in a browser or on another computer.
 
-1. Open **General → Storage** and locate the active **Model folder**. The default is `models/` under your [data directory](#data-and-history).
+1. Open **Advanced → Storage** and locate the active **Model folder**. The default is `models/` under your [data directory](#data-and-history).
 2. Download the files and keep their original names. These are examples from the catalog and the inherited Whisper downloads.
 
    | Model | Download |
@@ -312,6 +341,8 @@ If Dictée cannot download a model through your network, download the file in a 
    | Whisper Large v3 Turbo | [ggml-large-v3-turbo.bin](https://blob.handy.computer/ggml-large-v3-turbo.bin) |
    | Whisper Large v3 | [ggml-large-v3-q5_0.bin](https://blob.handy.computer/ggml-large-v3-q5_0.bin) |
    | Parakeet Unified English 0.6B | [parakeet-unified-en-0.6b-Q8_0.gguf](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/main/parakeet-unified-en-0.6b-Q8_0.gguf) |
+   | GigaAM v4 E2E-RNN-T for transcribe.cpp | [gigaam-v4-e2e-rnnt-Q8_0.gguf](https://huggingface.co/70sh1/gigaam-v4-e2e-rnnt-gguf/resolve/2a312d783963ca3433768281faea00cdcf2569c5/gigaam-v4-e2e-rnnt-Q8_0.gguf) |
+   | GigaAM v4 RNN-T for audio.cpp | [gigaam-v4-rnnt-q8_0.gguf](https://huggingface.co/amx-community/GigaAM-v4-GGUF/resolve/main/gigaam-v4-rnnt-q8_0.gguf) |
 
 3. Place `.bin` or compatible `.gguf` files directly in the active model folder. Dictée also scans the shared Hugging Face cache, typically `~/.cache/huggingface/hub`. In-app GGUF downloads use the `huggingface-hub/` cache inside the active model folder.
 4. Restart Dictée, open **Models**, and select the installed model.
@@ -332,6 +363,9 @@ Dictée can auto-discover custom Whisper GGML models placed in the `models` dire
 - Community models are user-provided and may not receive troubleshooting assistance
 - The model must be a valid Whisper GGML format (`.bin` file)
 - Model name is derived from the filename (e.g., `my-custom-model.bin` → "My Custom Model")
+
+<details>
+<summary>Troubleshoot Linux startup, rendering, and overlays</summary>
 
 ### Linux Startup Crashes or Instability
 
@@ -418,6 +452,8 @@ to the tray and relaunching ([#1729](https://github.com/cjpais/Handy/issues/1729
 `Failed to initialize gtk backend` on a Wayland-only compositor such as Niri without XWayland
 ([#2034](https://github.com/cjpais/Handy/issues/2034)). The AppImage defaults to X11 because of
 [tauri#8541](https://github.com/tauri-apps/tauri/issues/8541), so this stays opt-in.
+
+</details>
 
 ### Vulkan Overlays and Capture Tools on Windows (`HANDY_KEEP_VULKAN_IMPLICIT_LAYERS`)
 
